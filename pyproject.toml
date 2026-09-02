@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bioacoustic-synthesis"
+version = "0.1.0"
+description = "Synthesises bioacoustic training data with analytically derived box and mask labels"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "GPL-3.0-or-later"
+license-files = ["COPYING.txt"]
+authors = [{ name = "Kaspar Soltero" }]
+keywords = ["bioacoustics", "ecoacoustics", "data-augmentation", "annotation", "spectrogram"]
+dependencies = [
+    "matplotlib>=3.7",
+    "numpy>=1.24",
+    "pillow>=10.0",
+    "pyyaml>=6.0",
+    "scipy>=1.10",
+    "soundfile>=0.12",
+    "torch>=2.1",
+    "torchaudio>=2.1",
+    "sounddevice>=0.4",
+]
+
+[project.urls]
+Repository = "https://github.com/KasparSoltero/bioacoustic-synthesis"
+Issues = "https://github.com/KasparSoltero/bioacoustic-synthesis/issues"
+
+[project.scripts]
+bioacoustic-synthesis = "bioacoustic_synthesis.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
