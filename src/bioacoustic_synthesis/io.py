@@ -1,8 +1,7 @@
 # bioacoustic_synthesis/io.py
 # Single audio IO backend. torchaudio 2.9 removed its load/save/info shims in
 # favour of TorchCodec, which pins a matched FFmpeg + libtorch build; soundfile
-# is already on the Perch path and covers wav/flac/ogg (and mp3 with
-# libsndfile >= 1.1). torchaudio is still used for Resample and STFT — those are
+# covers wav/flac/ogg (and mp3 with libsndfile >= 1.1). torchaudio is still used for Resample and STFT — those are
 # pure tensor ops with no codec dependency.
 
 from pathlib import Path

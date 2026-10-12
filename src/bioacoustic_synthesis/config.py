@@ -19,6 +19,21 @@ class SyntheticNoiseConfig:
     db_range: Tuple[float, float] = (-46.0, -30.0)
 
 @dataclass
+class BackgroundMixingConfig:
+    """Compose each background from neighbouring noise clips of any length
+    instead of cropping one window-length file (noise_pool.py)."""
+    enabled: bool = False
+    # Combined clip duration to gather per background; 0 = length_seconds.
+    min_total_s: float = 0.0
+    max_clips: int = 8
+    # k-means regions the seed clip rotates through; 0 = sqrt(n clips).
+    n_regions: int = 0
+    # Softness of the similarity weighting, in cosine-similarity units.
+    temperature: float = 0.1
+    # Clips shorter than this are dropped as unusable.
+    min_clip_s: float = 0.25
+
+@dataclass
 class SynthesisConfig:
     n_soundscapes: int
     length_seconds: int
@@ -35,6 +50,7 @@ class SynthesisConfig:
     allow_bandpass: bool = True
     bandpass_tolerance_hz: int = 500
     synthetic_noise: SyntheticNoiseConfig = field(default_factory=SyntheticNoiseConfig)
+    background_mixing: BackgroundMixingConfig = field(default_factory=BackgroundMixingConfig)
 
 @dataclass
 class ProportionsConfig:
@@ -52,6 +68,7 @@ class OutputConfig:
     include_presence: bool = False
     include_simple_labels: bool = True
     generate_raw_dataset: bool = False
+    include_classes: List[str] = field(default_factory=list)
     ignore_classes: List[str] = field(default_factory=list)
     target_db: float = -10.0
 
@@ -121,6 +138,7 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
         noise_raw['db_range'] = tuple(noise_raw['db_range'])
     synth_noise_config = SyntheticNoiseConfig(**noise_raw)
     synth_raw['synthetic_noise'] = synth_noise_config
+    synth_raw['background_mixing'] = BackgroundMixingConfig(**(synth_raw.pop('background_mixing', None) or {}))
 
     prop_raw = raw.get('proportions', {})
     species_props = prop_raw.get('species') or {}
@@ -141,6 +159,10 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
                          "longer splits train/val; downstream training does.")
     if 'ignore_classes' in raw_output:
         raw_output['ignore_classes'] = _ensure_list(raw_output['ignore_classes'])
+    if 'include_classes' in raw_output:
+        raw_output['include_classes'] = _ensure_list(raw_output['include_classes'])
+    elif 'include_species' in raw_output:
+        raw_output['include_classes'] = _ensure_list(raw_output.pop('include_species'))
 
     config = Config(
         paths=paths_config,

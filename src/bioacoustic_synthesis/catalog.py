@@ -38,6 +38,7 @@ class Catalog:
         self.species_map: Dict[str, int] = {}
         self.class_counts: Dict[str, int] = {}
         self.excluded_backgrounds: int = 0
+        self.noise_pool = None
         self._build_catalog()
         self._print_summary()
 
@@ -101,7 +102,12 @@ class Catalog:
 
     def _load_positives(self):
         class_id_counter = 0
+        include_classes = set(self.config.output.include_classes)
         voc_paths = self.config.paths.vocalisations_raw if self.use_raw_vocalisations else self.config.paths.vocalisations
+        
+        species_files = {}
+        seen_filenames = set()
+
         for voc_dir_str in voc_paths:
             voc_dir = Path(voc_dir_str)
             if not voc_dir.exists():
@@ -115,31 +121,42 @@ class Catalog:
                     continue
                     
                 species = subdir.name
-                if species not in self.species_map:
-                    self.species_map[species] = class_id_counter
-                    class_id_counter += 1
+                if include_classes and species not in include_classes:
+                    continue
                     
-                class_id = self.species_map[species]
-                if species not in self.class_counts:
-                    self.class_counts[species] = 1
+                if species not in species_files:
+                    species_files[species] = []
 
-                # Sort for determinism, then apply a fixed-seed per-species shuffle.
-                # Slicing an increasing limit against the same seed gives nested,
-                # non-repeating growth across sweep steps (2 ⊂ 4 ⊂ 6 ⊂ 8) instead
-                # of always taking the same filesystem-order prefix.
-                files = sorted(f for f in subdir.rglob('*') if self._is_audio(f))
-                if self.sample_seed is not None:
-                    random.Random(self.sample_seed).shuffle(files)
-                if self.limit_per_class:
-                    if len(files) < self.limit_per_class:
-                        print(f"Warning: only {len(files)} files available for {species} (requested limit {self.limit_per_class}).")
-                    files = files[:self.limit_per_class]
+                for file_path in sorted(subdir.rglob('*')):
+                    if self._is_audio(file_path):
+                        if file_path.name in seen_filenames:
+                            continue
+                        seen_filenames.add(file_path.name)
+                        file_tags = tags.get(file_path.name, {})
+                        species_files[species].append((file_path, file_tags))
 
-                for file_path in files:
-                    file_tags = tags.get(file_path.name, {})
-                    self.positives.append(AudioRecord(path=file_path, label=species, class_id=class_id, tags=file_tags))
+        for species, files in species_files.items():
+            if species not in self.species_map:
+                self.species_map[species] = class_id_counter
+                class_id_counter += 1
+                
+            class_id = self.species_map[species]
+            if species not in self.class_counts:
+                self.class_counts[species] = 1
+
+            files.sort(key=lambda x: x[0].name)
+            if self.sample_seed is not None:
+                random.Random(self.sample_seed).shuffle(files)
+            if self.limit_per_class:
+                if len(files) < self.limit_per_class:
+                    print(f"Warning: only {len(files)} files available for {species} (requested limit {self.limit_per_class}).")
+                files = files[:self.limit_per_class]
+
+            for file_path, file_tags in files:
+                self.positives.append(AudioRecord(path=file_path, label=species, class_id=class_id, tags=file_tags))
 
     def _load_negatives(self):
+        seen_filenames = set()
         for neg_dir_str in self.config.paths.negative:
             neg_dir = Path(neg_dir_str)
             if not neg_dir.exists():
@@ -147,14 +164,20 @@ class Catalog:
                 continue
 
             tags = self._read_tags(neg_dir)
-            for file_path in neg_dir.rglob('*'):
+            for file_path in sorted(neg_dir.rglob('*')):
                 if self._is_audio(file_path):
+                    if file_path.name in seen_filenames:
+                        continue
+                    seen_filenames.add(file_path.name)
                     file_tags = tags.get(file_path.name, {})
                     self.negatives.append(AudioRecord(path=file_path, label='negative', tags=file_tags))
 
     def _load_backgrounds(self):
         target_len = self.config.synthesis.length_seconds
         sample_rate = self.config.synthesis.sample_rate
+        mixing = self.config.synthesis.background_mixing
+        seen_filenames = set()
+        durations = []
 
         for bg_dir_str in self.config.paths.noise:
             bg_dir = Path(bg_dir_str)
@@ -162,12 +185,22 @@ class Catalog:
                 print(f"Warning: Noise directory not found: {bg_dir}. Skipping.")
                 continue
 
-            for file_path in bg_dir.rglob('*'):
+            for file_path in sorted(bg_dir.rglob('*')):
                 if self._is_audio(file_path):
+                    if file_path.name in seen_filenames:
+                        continue
+                    seen_filenames.add(file_path.name)
+                    
                     info = audio_info(file_path)
                     duration_s = info.frames / info.samplerate
-                    
-                    if duration_s < target_len:
+
+                    if mixing.enabled:
+                        # Any length can contribute to a composed background.
+                        if duration_s < mixing.min_clip_s:
+                            print(f"   [Catalog] Dropped {file_path.name}: {duration_s:.2f}s < "
+                                  f"min_clip_s {mixing.min_clip_s}s")
+                            continue
+                    elif duration_s < target_len:
                         print(f"   [Catalog] Reassigned {file_path.name} to negatives: too short ({duration_s:.1f}s < {target_len}s)")
                         self.negatives.append(AudioRecord(path=file_path, label='negative'))
                         continue
@@ -192,6 +225,11 @@ class Catalog:
                         highpass_hz=hp_hz, lowpass_hz=lp_hz,
                     )
                     self.backgrounds.append(record)
+                    durations.append(duration_s)
+
+        if mixing.enabled and self.backgrounds:
+            from bioacoustic_synthesis.noise_pool import NoisePool
+            self.noise_pool = NoisePool(self.backgrounds, durations, self.config)
 
     def _detect_background_bandpass(
         self,
@@ -226,9 +264,12 @@ class Catalog:
     # --- Sampling Methods for Synthesis ---
 
     def sample_background(self) -> AudioRecord:
-        """Returns a random background noise record."""
+        """Returns a random background noise record, or a background composed
+        from neighbouring clips when background_mixing is enabled."""
         if not self.backgrounds:
             raise ValueError("No background audio files available in the catalog.")
+        if self.noise_pool is not None:
+            return self.noise_pool.compose()
         return random.choice(self.backgrounds)
 
     def sample_positive(self, species: Optional[str] = None) -> AudioRecord:

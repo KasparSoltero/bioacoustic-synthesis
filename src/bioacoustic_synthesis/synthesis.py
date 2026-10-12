@@ -61,9 +61,14 @@ class SoundscapeSynthesiser:
         
         # --- Phase 1: Background & Artificial Noise ---
         
-        # 1. Load and Crop Background
-        wf = Waveform.load(str(bg_record.path), target_sr=self.config.synthesis.sample_rate)
-        wf.crop(self.config.synthesis.length_seconds)
+        # 1. Load and Crop Background (or compose it from a noise pool)
+        if hasattr(bg_record, 'render'):
+            wf = bg_record.render(self.config.synthesis.sample_rate, self.config.synthesis.length_seconds)
+            print(f"            Composed from {len(bg_record.components)} clip(s): "
+                  + ", ".join(f"{r.path.name} ({w:.2f})" for r, w in bg_record.components))
+        else:
+            wf = Waveform.load(str(bg_record.path), target_sr=self.config.synthesis.sample_rate)
+            wf.crop(self.config.synthesis.length_seconds)
         
         # 2. Pre-Normalise to 0 dBFS to establish relative baseline
         wf.set_db(0.0)

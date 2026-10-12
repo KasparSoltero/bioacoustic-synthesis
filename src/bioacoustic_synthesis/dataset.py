@@ -47,7 +47,8 @@ def _resize_id_map(arr, size):
     return Image.fromarray(out, 'L')
 
 def generate_dataset(config_path='config.yaml', limit_per_class=None,
-                     interactive=False, sample_seed=None, seed=None):
+                     interactive=False, sample_seed=None, seed=None, progress=None):
+    """`progress(done, total)`, if given, is called after each soundscape."""
     print("=== Soundscape Dataset Generation ===")
     
     # 1. Load Configuration
@@ -64,10 +65,11 @@ def generate_dataset(config_path='config.yaml', limit_per_class=None,
     for out_dir_name, is_raw in runs:
         print(f"\n=== Starting Run: {out_dir_name} ===")
         _generate_single_run(config, config_path, out_dir_name, is_raw,
-                             limit_per_class, interactive, sample_seed, seed)
+                             limit_per_class, interactive, sample_seed, seed, progress)
 
 def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
-                         limit_per_class, interactive=False, sample_seed=None, seed=None):
+                         limit_per_class, interactive=False, sample_seed=None, seed=None,
+                         progress=None):
     config = copy.deepcopy(base_config)
     
     if is_raw:
@@ -81,6 +83,11 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
     except Exception as e:
         print(f"[Error] Failed to load catalog: {e}")
         return
+        
+    if config.output.include_classes:
+        missing = [cls for cls in config.output.include_classes if cls not in catalog.species_map]
+        if missing:
+            print(f"[Warning] Requested species in include_classes not found in catalog: {', '.join(missing)}")
         
     if not catalog.positives:
         print(f"[Warning] No positives found for {out_dir_name}. Skipping.")
@@ -156,7 +163,9 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
             mixed_waveform, annotations = bioacoustic_synthesis.generate(bg_record, negatives, positives, catalog)
             print(f"[{idx+1}/{n_soundscapes}] Mix complete for {bg_record.path.name} with {len(negatives)} negatives and {len(annotations)} positive annotations.")
 
-            prov.writerow([idx, 'background', '', bg_record.path, '', '', '', ''])
+            # A composed background lists every clip mixed into it.
+            for comp, _ in getattr(bg_record, 'components', None) or [(bg_record, 1.0)]:
+                prov.writerow([idx, 'background', '', comp.path, '', '', '', ''])
             for neg in negatives:
                 prov.writerow([idx, 'negative', '', neg.path, '', '', '', ''])
 
@@ -342,6 +351,8 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
                                ann.get('start_sample', ''), ann.get('end_sample', ''),
                                f"{ann.get('snr_db', float('nan')):.2f}"])
             prov_file.flush()
+            if progress:
+                progress(idx + 1, n_soundscapes)
 
         except Exception as e:
             print(f"[Error] Synthesis failed on iteration {idx}: {e}")
