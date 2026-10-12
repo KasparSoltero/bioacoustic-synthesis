@@ -1,25 +1,22 @@
 """
-Backgrounds composed from a pool of noise clips of any length.
+Backgrounds drawn from a pool of noise clips, optionally composed from several.
 
-Field-verified noise rarely comes as clean, window-length recordings: what a
-person can vouch for is usually a second or two between calls. With
-`synthesis.background_mixing.enabled`, every background file is kept whatever
-its length, and each soundscape's background is composed rather than cropped:
+Every background file is described by a spectral band-energy profile
+(`spectral_profile`: mean and spread of log band energies); clips are compared
+by cosine similarity of those profiles.
 
-1. Every clip is described by a spectral band-energy profile (`spectral_profile`)
-   and the pool is split into regions of profile space with k-means.
-2. Each soundscape draws its seed clip from the next region in a shuffled
-   rotation, so consecutive soundscapes cover different kinds of noise instead
-   of re-drawing whatever the pool has most of.
-3. Clips nearest the seed are added, closest first, until their combined
-   duration reaches `min_total_s` (or `max_clips`). A seed already that long
-   is used alone, exactly as a cropped background was before.
-4. Each clip is cropped, or looped with equal-power crossfades, to the window
-   length, normalised to unit RMS, and the layers are summed with power
-   weights. Uncorrelated layers add in power, so the result's spectrum is the
-   weighted mean of the clips' spectra: an interpolation between neighbouring
-   noises rather than any one recording, with no single short clip's loop
-   period dominating.
+  * Seed: a uniformly random clip, independent of every previous draw, so each
+    clip is the seed equally often.
+  * Neighbours (`synthesis.background_mixing.enabled`): clips are added nearest
+    first until their combined duration reaches `min_total_s` (or `max_clips`).
+    A seed already that long is used alone. Each clip is cropped, or looped with
+    equal-power crossfades, to the window length, normalised to unit RMS, and
+    the layers are summed with power weights, so the result's spectrum is the
+    weighted mean of the clips' spectra: an interpolation between neighbouring
+    noises rather than any one recording.
+  * Several streams (`localisation`): the first stream's seed is random; every
+    further stream's seed is drawn from the `background_spread` clips nearest to
+    it, so microphones hear similar, but not identical, background noise.
 
 Weights favour the seed and its closest, longest neighbours:
 w_i ∝ min(duration_i, window) · exp((cos_sim_i − 1) / temperature); a clip
@@ -103,27 +100,6 @@ def spectral_profile(path: Path, sample_rate: int, n_bands: int = 32) -> np.ndar
     return np.concatenate([db.mean(0), db.std(0)]).astype(np.float32)
 
 
-def kmeans(X: np.ndarray, k: int, iters: int = 50, seed: int = 0) -> np.ndarray:
-    """Cluster labels for rows of X (k-means++ init, Lloyd iterations)."""
-    rng = np.random.default_rng(seed)
-    centres = [X[rng.integers(len(X))]]
-    for _ in range(1, k):
-        d = np.min([((X - c) ** 2).sum(-1) for c in centres], axis=0)
-        if d.sum() <= 0:
-            break
-        centres.append(X[rng.choice(len(X), p=d / d.sum())])
-    C = np.stack(centres)
-    labels = np.zeros(len(X), dtype=int)
-    for _ in range(iters):
-        labels = ((X[:, None, :] - C[None]) ** 2).sum(-1).argmin(1)
-        new = np.stack([X[labels == j].mean(0) if (labels == j).any() else C[j]
-                        for j in range(len(C))])
-        if np.allclose(new, C):
-            break
-        C = new
-    return labels
-
-
 class NoisePool:
     def __init__(self, records: List[AudioRecord], durations: List[float], config):
         self.records = records
@@ -135,22 +111,25 @@ class NoisePool:
 
         E = np.stack([spectral_profile(r.path, config.synthesis.sample_rate) for r in records])
         self.E = E / np.maximum(np.linalg.norm(E, axis=1, keepdims=True), 1e-8)
-        k = self.cfg.n_regions or max(1, round(math.sqrt(len(records))))
-        k = min(k, len(records))
-        labels = kmeans(self.E, k)
-        self.regions = [np.flatnonzero(labels == j) for j in np.unique(labels)]
-        self._rotation: List[int] = []
-        print(f"   [NoisePool] {len(records)} clips ({self.durations.sum():.1f} s) in "
-              f"{len(self.regions)} regions; composing to >= {self.min_total_s:.1f} s "
-              f"from at most {self.cfg.max_clips} clips")
+        mode = (f"composing to >= {self.min_total_s:.1f} s from at most {self.cfg.max_clips} clips"
+                if self.cfg.enabled else "single clips")
+        print(f"   [NoisePool] {len(records)} clips ({self.durations.sum():.1f} s); {mode}")
 
-    def compose(self) -> BackgroundBed:
-        if not self._rotation:
-            self._rotation = list(range(len(self.regions)))
-            random.shuffle(self._rotation)
-        region = self.regions[self._rotation.pop()]
-        seed = int(random.choice(list(region)))
+    def sample(self, n_streams: int = 1, spread: int = 5) -> List[AudioRecord]:
+        """One background per stream. The first seed is uniformly random; the
+        others are random picks among the `spread` clips nearest to it."""
+        n = len(self.records)
+        seeds = [random.randrange(n)]
+        if n_streams > 1:
+            near = [int(j) for j in np.argsort(-(self.E @ self.E[seeds[0]])) if j != seeds[0]][:spread]
+            if near:
+                seeds += random.sample(near, min(n_streams - 1, len(near)))
+            seeds += random.choices(near or seeds, k=n_streams - len(seeds))
+        return [self._background(s) for s in seeds]
 
+    def _background(self, seed: int) -> AudioRecord:
+        if not self.cfg.enabled:
+            return self.records[seed]
         sims = self.E @ self.E[seed]
         chosen, total = [seed], self.durations[seed]
         for j in np.argsort(-sims):

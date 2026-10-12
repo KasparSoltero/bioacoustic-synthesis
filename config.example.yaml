@@ -40,12 +40,12 @@ synthesis:
     probability: 0.5
     db_range: [-46.0, -30.0]
 
-  # Compose backgrounds from noise clips of any length (see README)
+  # Compose each background from a random clip plus its nearest neighbours,
+  # of any length (see README)
   background_mixing:
     enabled: false
     min_total_s: 0        # 0 = length_seconds
     max_clips: 8
-    n_regions: 0          # 0 = sqrt(number of clips)
     temperature: 0.1
     min_clip_s: 0.25
 

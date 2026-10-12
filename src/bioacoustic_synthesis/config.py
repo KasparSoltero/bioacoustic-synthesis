@@ -20,14 +20,12 @@ class SyntheticNoiseConfig:
 
 @dataclass
 class BackgroundMixingConfig:
-    """Compose each background from neighbouring noise clips of any length
-    instead of cropping one window-length file (noise_pool.py)."""
+    """Compose each background from the seed clip's nearest neighbours, of any
+    length, instead of cropping one window-length file (noise_pool.py)."""
     enabled: bool = False
     # Combined clip duration to gather per background; 0 = length_seconds.
     min_total_s: float = 0.0
     max_clips: int = 8
-    # k-means regions the seed clip rotates through; 0 = sqrt(n clips).
-    n_regions: int = 0
     # Softness of the similarity weighting, in cosine-similarity units.
     temperature: float = 0.1
     # Clips shorter than this are dropped as unusable.

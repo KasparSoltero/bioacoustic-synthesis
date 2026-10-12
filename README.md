@@ -56,13 +56,12 @@ distinct recordings over long ones.
 **Short or uneven backgrounds.** Verified noise is often only a second or two
 between calls. Set `synthesis.background_mixing.enabled: true` and every
 background file is kept whatever its length (down to `min_clip_s`). Each
-soundscape's background is then composed: a seed clip is drawn from a rotating
-region of spectral-profile space (mean and spread of log band energies), its
-nearest neighbours are added until their combined duration reaches
-`min_total_s` (default: `length_seconds`), and the clips are looped or cropped
-to the window and summed with power weights — an interpolation between
-neighbouring noises. `provenance.csv` lists every clip mixed into each
-background.
+soundscape's background is then composed: a uniformly random seed clip, plus its
+nearest neighbours in spectral-profile space (mean and spread of log band
+energies, compared by cosine similarity) until their combined duration reaches
+`min_total_s` (default: `length_seconds`). The clips are looped or cropped to the
+window and summed with power weights, an interpolation between neighbouring
+noises. `provenance.csv` lists every clip mixed into each background.
 
 Optionally, a `tags.csv` in a positives or negatives folder with a `filename`
 column attaches arbitrary metadata to each record.

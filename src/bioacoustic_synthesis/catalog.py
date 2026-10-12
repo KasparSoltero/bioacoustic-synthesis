@@ -264,12 +264,12 @@ class Catalog:
     # --- Sampling Methods for Synthesis ---
 
     def sample_background(self) -> AudioRecord:
-        """Returns a random background noise record, or a background composed
-        from neighbouring clips when background_mixing is enabled."""
+        """Returns a uniformly random background, composed from the seed's
+        nearest neighbours when background_mixing is enabled."""
         if not self.backgrounds:
             raise ValueError("No background audio files available in the catalog.")
         if self.noise_pool is not None:
-            return self.noise_pool.compose()
+            return self.noise_pool.sample()[0]
         return random.choice(self.backgrounds)
 
     def sample_positive(self, species: Optional[str] = None) -> AudioRecord:
