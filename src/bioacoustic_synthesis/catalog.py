@@ -235,7 +235,7 @@ class Catalog:
                     self.backgrounds.append(record)
                     durations.append(duration_s)
 
-        if mixing.enabled and self.backgrounds:
+        if (mixing.enabled or self.config.multi_stream) and self.backgrounds:
             from bioacoustic_synthesis.noise_pool import NoisePool
             self.noise_pool = NoisePool(self.backgrounds, durations, self.config)
 
@@ -279,6 +279,15 @@ class Catalog:
         if self.noise_pool is not None:
             return self.noise_pool.sample()[0]
         return random.choice(self.backgrounds)
+
+    def sample_backgrounds(self, n: int, spread: int = 5) -> List[AudioRecord]:
+        """One background per microphone: a uniformly random seed, and for each
+        further stream a seed among the `spread` clips most similar to it."""
+        if not self.backgrounds:
+            raise ValueError("No background audio files available in the catalog.")
+        if self.noise_pool is not None:
+            return self.noise_pool.sample(n, spread)
+        return [random.choice(self.backgrounds) for _ in range(n)]
 
     def sample_positive(self, species: Optional[str] = None) -> AudioRecord:
         """

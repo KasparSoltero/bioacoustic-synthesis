@@ -1,6 +1,6 @@
 import yaml
 from dataclasses import dataclass, field
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 @dataclass
 class PathsConfig:
@@ -78,12 +78,41 @@ class SpectrogramConfig:
     log_base: float = 10.0
 
 @dataclass
+class SourceConfig:
+    """Where the vocalising source is. `random` draws each source in a disc of
+    `max_radius_m` around the centroid of the microphones, with z drawn from
+    `z`; `fixed` puts every source at `position`."""
+    mode: str = 'random'
+    max_radius_m: float = 0.0
+    z: Optional[Tuple[float, float]] = None
+    position: Optional[Tuple[float, float, float]] = None
+
+@dataclass
+class LocalisationConfig:
+    """Several microphones hearing the same events (localisation.py). Positions
+    are metres in one shared frame."""
+    mics: List[Tuple[float, float, float]]
+    source: SourceConfig
+    # SNR of a source measured 1 m from a microphone, against that stream's own
+    # background; spherical spreading takes off 20*log10(distance_m) from it.
+    source_snr_db_range: Tuple[float, float]
+    speed_of_sound: float = 343.0
+    # Each extra microphone's background seed is drawn from this many clips
+    # nearest to the first microphone's seed.
+    background_spread: int = 5
+
+@dataclass
 class Config:
     paths: PathsConfig
     synthesis: SynthesisConfig
     proportions: ProportionsConfig
     output: OutputConfig
     spectrogram: SpectrogramConfig
+    localisation: Optional[LocalisationConfig] = None
+
+    @property
+    def multi_stream(self) -> bool:
+        return self.localisation is not None and len(self.localisation.mics) >= 2
 
     def validate(self):
         species_sum = sum(self.proportions.species.values())
@@ -102,6 +131,52 @@ class Config:
 
         if self.synthesis.negative_snr_db_range[0] > self.synthesis.negative_snr_db_range[1]:
             raise ValueError("negative_snr_db_range min cannot be greater than max.")
+
+def _vec3(val, what: str) -> Tuple[float, float, float]:
+    if not isinstance(val, (list, tuple)) or len(val) != 3:
+        raise ValueError(f"{what} must be [x, y, z] in metres (use 0 for z in a 2D layout), got {val!r}")
+    return tuple(float(v) for v in val)
+
+def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
+    """None when no localisation is configured or fewer than two microphones
+    are given; a malformed block is an error."""
+    if not raw or not raw.get('mics'):
+        return None
+    mics = [_vec3(m, f"localisation.mics[{i}]") for i, m in enumerate(raw['mics'])]
+    if len(mics) < 2:
+        print("[Config] localisation has fewer than two microphones: no localisation simulation.")
+        return None
+
+    src_raw = dict(raw.get('source') or {})
+    mode = src_raw.get('mode', 'random')
+    if mode == 'random':
+        if not src_raw.get('max_radius_m', 0) > 0:
+            raise ValueError("localisation.source.max_radius_m must be > 0 for mode 'random'")
+        if 'z' not in src_raw:
+            raise ValueError("localisation.source.z is required for mode 'random': a height in metres "
+                             "(e.g. 0 for 2D) or a [min, max] range (e.g. [-2, 30])")
+        z = src_raw['z']
+        z = (float(z), float(z)) if isinstance(z, (int, float)) else tuple(float(v) for v in z)
+        if len(z) != 2 or z[0] > z[1]:
+            raise ValueError(f"localisation.source.z must be a number or [min, max], got {src_raw['z']!r}")
+        source = SourceConfig('random', float(src_raw['max_radius_m']), z)
+    elif mode == 'fixed':
+        source = SourceConfig('fixed', position=_vec3(src_raw.get('position'), "localisation.source.position"))
+    else:
+        raise ValueError(f"localisation.source.mode must be 'random' or 'fixed', got {mode!r}")
+
+    if 'source_snr_db_range' not in raw:
+        raise ValueError("localisation.source_snr_db_range is required: the SNR in dB of a source 1 m "
+                         "from a microphone, e.g. [20, 90]")
+    snr = tuple(float(v) for v in raw['source_snr_db_range'])
+    if len(snr) != 2 or snr[0] > snr[1]:
+        raise ValueError("localisation.source_snr_db_range must be [min, max]")
+    loc = LocalisationConfig(mics=mics, source=source, source_snr_db_range=snr,
+                             speed_of_sound=float(raw.get('speed_of_sound', 343.0)),
+                             background_spread=int(raw.get('background_spread', 5)))
+    if loc.speed_of_sound <= 0 or loc.background_spread < 1:
+        raise ValueError("localisation.speed_of_sound and background_spread must be positive")
+    return loc
 
 def _ensure_list(val) -> List[str]:
     if isinstance(val, str):
@@ -167,7 +242,8 @@ def load_config(yaml_path: str = "config.yaml") -> Config:
         synthesis=SynthesisConfig(**synth_raw),
         proportions=ProportionsConfig(species=species_props, noise=noise_props),
         output=OutputConfig(**raw_output),
-        spectrogram=SpectrogramConfig(**raw.get('spectrogram', {}))
+        spectrogram=SpectrogramConfig(**raw.get('spectrogram', {})),
+        localisation=_parse_localisation(raw.get('localisation')),
     )
 
     config.validate()

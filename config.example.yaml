@@ -71,3 +71,25 @@ output:
 proportions:
   species: {}
   noise: {}
+
+# Optional: several microphones hearing the same events. Omit this block, or
+# list fewer than two microphones, for ordinary single-stream synthesis.
+# localisation:
+#   mics:                      # [x, y, z] in metres, one shared frame (z = 0 if 2D)
+#     - [0, 0, 0]
+#     - [30, 0, 0]
+#     - [0, 40, 0]
+#   speed_of_sound: 343        # m/s
+#   source:
+#     mode: random             # random: a disc around the mic centroid; fixed: one position
+#     max_radius_m: 50         # random mode
+#     z: [0, 30]               # random mode, required: one height or a [min, max] range (m)
+#     # position: [10, 5, 2]   # fixed mode
+#   # SNR of a source 1 m from a microphone, against that stream's own background.
+#   # Spherical spreading subtracts 20*log10(distance in m) at each microphone, so
+#   # this must be far higher than synthesis.snr_db_range: a source 50 m away is
+#   # 34 dB quieter than at 1 m.
+#   source_snr_db_range: [20, 90]
+#   background_spread: 5       # extra mics' background seeds come from this many
+#                              # clips nearest the first mic's seed
+

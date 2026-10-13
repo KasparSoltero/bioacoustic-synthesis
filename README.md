@@ -102,10 +102,58 @@ at that placement, so it follows the call's actual structure rather than a
 rectangle around it. The box is the mask's extent, and the time span and presence
 labels are progressive reductions of the same measurement. A placement whose mask
 is smaller than `minimum_mask_area_px` is discarded and redrawn, which keeps the
-faintest events out of the labels rather than labelling something invisible.
+faintest events out of the labels rather than labelling something invisible. (With
+several microphones the rule applies at the nearest one; see below.)
 
 Setting `generate_raw_dataset: true` produces a second, parallel dataset from
 unisolated source clips, for comparing what the isolation contributes.
+
+## Multiple microphones
+
+Adding a `localisation` block to the config simulates a source heard by several
+microphones, for training localisation or multi-stream models. It is off when the
+block is absent or lists fewer than two microphones.
+
+```yaml
+localisation:
+  mics: [[0, 0, 0], [30, 0, 0], [0, 40, 0]]   # metres; z = 0 if you are working in 2D
+  source:
+    mode: random          # or fixed, with position: [x, y, z]
+    max_radius_m: 50      # disc around the microphones' centroid
+    z: [0, 30]            # required: one height or a [min, max] range, any sign
+  source_snr_db_range: [20, 90]
+```
+
+Each vocalisation is placed once, at a random position, and every microphone
+hears it:
+
+* **Arrival time.** The event is placed on the nearest microphone's timeline and
+  the others receive it `(distance difference) / speed_of_sound` later. A source
+  far from the array can push an event past a stream's window edge; that stream
+  simply doesn't contain it.
+* **Level.** `source_snr_db_range` is the SNR of a source **1 m** from a
+  microphone, measured against that stream's own background in the same way as
+  `snr_db_range`. Spherical spreading then subtracts `20·log10(distance in m)` at
+  each microphone (distances under 1 m count as 1 m). Because of that loss the
+  range needs to be much higher than `snr_db_range`: 20 to 90 dB is reasonable
+  for birds, where 50 m costs 34 dB. A source's position and level are held
+  across its repetitions.
+* **Backgrounds.** Each microphone has its own background and its own negatives,
+  but the backgrounds are similar: the first is a random clip, and each other
+  seed is drawn from the `background_spread` clips nearest it in spectral-profile
+  space (this uses the same profile as `background_mixing`, which is optional).
+* **Labels are per stream.** A placement is accepted or rejected where it is
+  loudest (the nearest microphone). Every other microphone then gets the audio
+  regardless, but only gets a label if its mask reaches `minimum_mask_area_px`
+  there, so a faint far-away stream can hold an audible, unlabelled call.
+
+Output is one ordinary dataset per microphone, `mic_0/`, `mic_1/`, ... each laid out
+as above, where the same soundscape index is the same scene at every microphone.
+Alongside them, `localisation.yaml` records the geometry and `scene_events.csv`
+holds the ground truth: for every event and microphone the source position,
+distance, delay in samples, SNR, start sample, and whether the call is `present`,
+`weak` (audible but unlabelled) or `absent` (outside that window, or outside that
+background's band).
 
 ## Licence
 
