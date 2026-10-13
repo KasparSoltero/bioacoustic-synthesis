@@ -106,7 +106,9 @@ class Catalog:
         voc_paths = self.config.paths.vocalisations_raw if self.use_raw_vocalisations else self.config.paths.vocalisations
         
         species_files = {}
-        seen_filenames = set()
+        # The same recording reached through two roots is counted once. Names
+        # alone are not identity: per-class folders routinely reuse 0.wav, 1.wav.
+        seen_files = set()
 
         for voc_dir_str in voc_paths:
             voc_dir = Path(voc_dir_str)
@@ -129,13 +131,17 @@ class Catalog:
 
                 for file_path in sorted(subdir.rglob('*')):
                     if self._is_audio(file_path):
-                        if file_path.name in seen_filenames:
+                        key = (species, file_path.name, file_path.stat().st_size)
+                        if key in seen_files:
                             continue
-                        seen_filenames.add(file_path.name)
+                        seen_files.add(key)
                         file_tags = tags.get(file_path.name, {})
                         species_files[species].append((file_path, file_tags))
 
         for species, files in species_files.items():
+            if not files:
+                print(f"Warning: no audio files found for species {species}. Skipping.")
+                continue
             if species not in self.species_map:
                 self.species_map[species] = class_id_counter
                 class_id_counter += 1
@@ -156,7 +162,7 @@ class Catalog:
                 self.positives.append(AudioRecord(path=file_path, label=species, class_id=class_id, tags=file_tags))
 
     def _load_negatives(self):
-        seen_filenames = set()
+        seen_files = set()
         for neg_dir_str in self.config.paths.negative:
             neg_dir = Path(neg_dir_str)
             if not neg_dir.exists():
@@ -166,9 +172,10 @@ class Catalog:
             tags = self._read_tags(neg_dir)
             for file_path in sorted(neg_dir.rglob('*')):
                 if self._is_audio(file_path):
-                    if file_path.name in seen_filenames:
+                    key = (file_path.name, file_path.stat().st_size)
+                    if key in seen_files:
                         continue
-                    seen_filenames.add(file_path.name)
+                    seen_files.add(key)
                     file_tags = tags.get(file_path.name, {})
                     self.negatives.append(AudioRecord(path=file_path, label='negative', tags=file_tags))
 
@@ -176,7 +183,7 @@ class Catalog:
         target_len = self.config.synthesis.length_seconds
         sample_rate = self.config.synthesis.sample_rate
         mixing = self.config.synthesis.background_mixing
-        seen_filenames = set()
+        seen_files = set()
         durations = []
 
         for bg_dir_str in self.config.paths.noise:
@@ -187,9 +194,10 @@ class Catalog:
 
             for file_path in sorted(bg_dir.rglob('*')):
                 if self._is_audio(file_path):
-                    if file_path.name in seen_filenames:
+                    key = (file_path.name, file_path.stat().st_size)
+                    if key in seen_files:
                         continue
-                    seen_filenames.add(file_path.name)
+                    seen_files.add(key)
                     
                     info = audio_info(file_path)
                     duration_s = info.frames / info.samplerate
