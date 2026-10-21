@@ -1,0 +1,14 @@
+# Published models. The package pins the exact Hugging Face revision it was
+# tested against, so a new package release (not a silent upstream change) is
+# what moves users onto new weights. To ship better weights: upload to the
+# repo, tag it (v2, ...), bump `revision` here, release the package.
+#
+# `revision` is a tag, branch or commit SHA. Callers may override per call with
+# `revision="main"` to follow the newest upload.
+
+[isolator]
+repo = "bioacoustic-synthesis/bioacoustic-isolator"
+revision = "v1"
+kind = "isolator"
+license = "Taonga-CC-BY-4.0-interim"
+description = "Species-agnostic Mask2Former that segments vocalisations in a 10 s spectrogram."

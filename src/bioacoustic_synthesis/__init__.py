@@ -7,3 +7,5 @@ from .dataset import *
 from .spectrogram import *
 from .waveform import *
 from .visualisation import *
+from .models import *
+

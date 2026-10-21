@@ -12,6 +12,30 @@ annotation.
 pip install bioacoustic-synthesis
 ```
 
+## Models
+
+Trained models are published on Hugging Face and listed in
+`src/bioacoustic_synthesis/models.toml`, which pins the exact revision each
+package release uses.
+
+```bash
+pip install "bioacoustic-synthesis[models]"
+```
+
+```python
+from bioacoustic_synthesis.models import Isolator, available_models
+
+iso = Isolator.load()                        # downloads and caches the pinned isolator
+for det in iso.detect("recording.wav"):      # det.mask, det.box, det.score, det.t0_s, det.t1_s
+    ...
+```
+
+`available_models()` lists what the installed release knows about;
+`download_model(name, revision=...)` fetches weights without loading them. Model
+licences are listed in `models.toml` and on each model card; the isolator is
+under an interim draft licence (CC BY 4.0 plus a commitment to honour
+Ngāi Tahu withdrawal requests; see its `LICENSE.md`).
+
 ## Quick start
 
 ```bash
