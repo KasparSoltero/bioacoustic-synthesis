@@ -8,7 +8,7 @@ here hard-codes a repo or version. Needs the optional extra:
     pip install "bioacoustic-synthesis[models]"
 
     from bioacoustic_synthesis.models import Isolator
-    iso = Isolator.load()                      # the revision pinned in models.toml
+    iso = Isolator.load("/path/to/model")      # a local folder; or a models.toml name
     for det in iso.detect("recording.wav"):
         print(det.start_s + det.t0_s, det.score)
 """
@@ -72,6 +72,10 @@ def download_model(name: str, revision: Optional[str] = None,
     """
     specs = available_models()
     if name not in specs:
+        if not specs:
+            raise KeyError(f"no models are published yet, so {name!r} cannot be "
+                           "downloaded. To use weights you already have, pass their "
+                           "local folder, e.g. Isolator.load('/path/to/folder').")
         raise KeyError(f"unknown model {name!r}; available: {sorted(specs)}")
     spec = specs[name]
     rev = revision or spec.revision
@@ -110,7 +114,11 @@ class Isolator:
              device: Optional[str] = None, cache_dir: Optional[PathLike] = None) -> "Isolator":
         """`name_or_path` is a models.toml name or a local model folder."""
         import torch
-        from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+        try:
+            from transformers import AutoImageProcessor, Mask2FormerForUniversalSegmentation
+        except ImportError as e:
+            raise ImportError('Models need the optional extra: '
+                              'pip install "bioacoustic-synthesis[models]"') from e
 
         path = Path(name_or_path)
         if not path.is_dir():
