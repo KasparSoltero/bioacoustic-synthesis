@@ -295,14 +295,19 @@ class SoundscapeSynthesiser:
         return scene.streams[0].waveform, scene.streams[0].annotations
 
     def generate_streams(self, bg_records: List[AudioRecord], negatives: List[List[AudioRecord]],
-                         positives: List[AudioRecord], catalog: Catalog) -> Scene:
+                         positives: List[AudioRecord], catalog: Catalog,
+                         first_start: Optional[int] = None) -> Scene:
         """One soundscape heard by several microphones.
 
         Each stream gets its own background and negatives. Every positive is a
         single event: it is accepted or rejected where the signal is strongest (the
         nearest microphone), then committed to all streams, delayed by the
         difference in travel time and attenuated by spherical spreading. With no
-        localisation geometry there is one stream and this is the plain pipeline."""
+        localisation geometry there is one stream and this is the plain pipeline.
+
+        first_start, if given, fixes where each source's first call starts on
+        the nearest microphone's timeline (in samples, clamped to the range a
+        random placement could take) instead of drawing it at random."""
         cfg = self.config
         sr = cfg.synthesis.sample_rate
         geo = self.geometry
@@ -366,7 +371,8 @@ class SoundscapeSynthesiser:
             # Place at an offset on the reference stream's timeline
             min_overlap = min(sr, pos_samples)
             if current_reps_successful == 0:
-                start_offset = random.randint(min_overlap - pos_samples, bg_samples - min_overlap)
+                lo, hi = min_overlap - pos_samples, bg_samples - min_overlap
+                start_offset = random.randint(lo, hi) if first_start is None else min(max(first_start, lo), hi)
             else:
                 spacing_s = random.uniform(*cfg.synthesis.repetitions_spacing_s)
                 start_offset = current_last_end_sample + int(spacing_s * sr)

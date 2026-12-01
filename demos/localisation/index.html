@@ -1,0 +1,162 @@
+<!doctype html><meta charset=utf-8><title>Localisation demo</title>
+<style>
+:root{--bg:#fff;--fg:#1d2433;--mut:#6b7385;--line:#e3e6ee;--src:#e0562b;--m0:#2a6fdb;--m1:#1a9e6a;--m2:#8a4fd6;--m3:#c28a10}
+@media(prefers-color-scheme:dark){:root{--bg:#14171f;--fg:#e8ebf2;--mut:#8f97a8;--line:#2a2f3c}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui,sans-serif;padding:16px 20px}
+h1{font-size:18px;margin:0 0 4px}.sub{color:var(--mut);margin-bottom:14px}
+.main{display:grid;grid-template-columns:1fr 1fr;gap:24px;align-items:start}.left,.right{min-width:0}
+.side{display:grid;grid-template-columns:1fr 1fr;gap:10px 18px;margin-top:12px}.span2{grid-column:1/-1}
+.top{display:flex;align-items:flex-start;gap:16px}
+#map{width:100%;height:auto;display:block;border:1px solid var(--line);border-radius:8px;touch-action:none;cursor:default}
+label{display:flex;justify-content:space-between;color:var(--mut)}input[type=range]{width:100%}
+button{font:inherit;padding:6px 12px;border:1px solid var(--line);background:none;color:var(--fg);border-radius:6px;cursor:pointer}
+button:hover{border-color:var(--mut)}
+table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:3px 6px;border-bottom:1px solid var(--line)}th{color:var(--mut);font-weight:500}
+.row{margin-top:0;margin-bottom:6px}.rh{display:flex;align-items:center;gap:10px;margin-bottom:4px}
+.dot{width:10px;height:10px;border-radius:50%}.sp{display:flex}.fa{position:relative;width:44px;flex:none}.fa span{position:absolute;right:6px;font-size:11px;color:var(--mut);transform:translateY(-50%)}.fa span:first-child{transform:translateY(0)}.fa span:last-child{transform:translateY(-100%)}
+.cv{position:relative;flex:1;border:1px solid var(--line);overflow:hidden;cursor:pointer;height:var(--sh,210px)}.row.sel .cv{border-color:var(--mut)}
+#tax{position:relative;height:22px;margin-left:44px}#tax span{white-space:nowrap;position:absolute;font-size:11px;color:var(--mut);transform:translateX(-50%);top:4px}#tax span:first-child{transform:none}#tax span:last-child{transform:translateX(-100%)}
+@media(max-width:900px){.main{grid-template-columns:1fr}}
+.cv canvas{width:100%;height:100%;display:block}.ph{position:absolute;top:0;bottom:0;width:2px;background:#fff;mix-blend-mode:difference;pointer-events:none;left:0}
+#busy{color:var(--mut);height:18px}.zbar{display:flex;gap:6px;align-items:center;margin-top:8px}.zbar .hint{margin-left:6px}.hint{color:var(--mut);font-size:12px}
+</style>
+<h1>Localisation demo</h1>
+<div class=sub>Drag the source (circle) and microphones (squares). Each change synthesises the call as every microphone hears it.</div>
+<div class=main><div class=left>
+ <canvas id=map width=1200 height=840></canvas>
+ <div class=zbar><button id=zout title='Zoom out'>−</button><button id=zin title='Zoom in'>+</button><button id=zfit>Fit to array</button><span class=hint>Scroll to zoom, drag the background to pan</span></div>
+ <div class=side>
+  <div><label>Source level at 1 m <span id=snrv></span></label><input id=snr type=range min=10 max=90 value=60></div>
+  <div><label>Source height <span id=zv></span></label><input id=z type=range min=0 max=30 value=2></div>
+  <div><label>Background level (assumed) <span id=bgv></span></label><input id=bgl type=range min=20 max=80 value=40></div>
+  <div><label>Vocalisation</label><select id=voc style="width:100%;font:inherit;padding:4px"></select></div>
+  <div><label>Call start at nearest mic <span id=stv></span></label><input id=start type=range min=0 max=10 step=0.1 value=2></div>
+  <div style="display:flex;gap:8px;align-items:center"><button id=addm>+ mic</button><button id=rmm>− mic</button><button id=reseed>New noise / call</button></div>
+  <label style="justify-content:flex-start;gap:8px"><input type=checkbox id=same checked>Same background at every mic</label>
+  <div id=busy class=span2></div>
+  <table id=tbl class=span2></table>
+  <div class="hint span2">Level at each mic = source level − 20·log10(distance). Source level is set relative to each mic's background; the background level converts it to absolute terms: received SPL = background SPL + SNR (dB re 20 µPa, assuming every mic's background is at that level), and intensity = 10⁻¹² W/m² × 10^(SPL/10). Delay is relative to the nearest mic. Each stream is normalised to the same loudness, so a weaker call shows as lower SNR against its own background.<br>Map: thin lines are each microphone pair's time-difference hyperbola through the source; orange rings are contours of the summed squared range-difference error (<span id=lev></span> m²), showing how sharply the array pins the source down.</div>
+ </div>
+</div>
+<div class=right><div id=rows></div></div></div>
+<script>
+const COL=['--m0','--m1','--m2','--m3'].map(v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim());
+const S={mics:[[-60,-30],[60,-30],[0,55]],src:[30,10],seed:1,data:null};
+const cv=map,ctx=cv.getContext('2d'),W=cv.width,H=cv.height;
+// view: V.sc px per metre, centred on (V.cx, V.cy) m; zooms out until about ±5.5 km is in view
+const V={sc:5,cx:0,cy:0},SCMIN=W/2/5500,SCMAX=40,LIM=5000;
+const toPx=p=>[W/2+(p[0]-V.cx)*V.sc,H/2-(p[1]-V.cy)*V.sc],toM=(x,y)=>[V.cx+(x-W/2)/V.sc,V.cy+(H/2-y)/V.sc];
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const nice=x=>{const p=10**Math.floor(Math.log10(x)),m=x/p;return (m<1.5?1:m<3.5?2:m<7.5?5:10)*p};
+const sig=x=>+x.toPrecision(2),fmtM=m=>Math.abs(m)>=1000?sig(m/1000)+' km':sig(m)+' m';
+const css=n=>getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const LEV=[400,200,100,40,10],G=4,GW=W/G+1,GH=H/G+1;
+// marching squares: segments of the field's level-set, with linear interpolation along cell edges
+const CASES=[[],[[3,2]],[[2,1]],[[3,1]],[[0,1]],[[0,3],[2,1]],[[0,2]],[[0,3]],[[0,3]],[[0,2]],[[0,1],[2,3]],[[0,1]],[[3,1]],[[2,1]],[[3,2]],[]];
+function contour(f,L){
+ ctx.beginPath();
+ for(let j=0;j<GH-1;j++)for(let i=0;i<GW-1;i++){
+  const a=f[j*GW+i],b=f[j*GW+i+1],c=f[(j+1)*GW+i+1],d=f[(j+1)*GW+i],
+   k=(a>L?8:0)|(b>L?4:0)|(c>L?2:0)|(d>L?1:0);if(!CASES[k].length)continue;
+  const t=(u,v)=>(L-u)/(v-u),
+   P=[[i+t(a,b),j],[i+1,j+t(b,c)],[i+t(d,c),j+1],[i,j+t(a,d)]];
+  for(const [p,q] of CASES[k]){ctx.moveTo(P[p][0]*G,P[p][1]*G);ctx.lineTo(P[q][0]*G,P[q][1]*G)}}
+ ctx.stroke()}
+function overlays(){
+ const zs=+z.value,M=S.mics,n=M.length,d0=M.map(m=>Math.hypot(m[0]-S.src[0],m[1]-S.src[1],zs));
+ const pairs=[];for(let a=0;a<n;a++)for(let b=a+1;b<n;b++)pairs.push([a,b,d0[a]-d0[b]]);
+ const E=new Float32Array(GW*GH),D=pairs.map(()=>new Float32Array(GW*GH));
+ for(let j=0;j<GH;j++)for(let i=0;i<GW;i++){
+  const p=toM(i*G,j*G),d=M.map(m=>Math.hypot(m[0]-p[0],m[1]-p[1],zs));let e=0;
+  pairs.forEach(([a,b,r],q)=>{const v=d[a]-d[b]-r;D[q][j*GW+i]=v;e+=v*v});E[j*GW+i]=e}
+ ctx.lineJoin='round';
+ const k=(5/V.sc)**2,lv=LEV.map(L=>sig(L*k));lev.textContent=lv[lv.length-1]+' to '+lv[0];
+ ctx.strokeStyle='rgba(224,86,43,.9)';ctx.lineWidth=2.5;lv.forEach(L=>contour(E,L));
+ ctx.strokeStyle=css('--fg');ctx.lineWidth=2;D.forEach(f=>contour(f,0))}
+function draw(){
+ ctx.clearRect(0,0,W,H);ctx.strokeStyle=css('--line');ctx.fillStyle=css('--mut');ctx.font='18px system-ui';ctx.lineWidth=1;
+ const step=nice(W/V.sc/12),[x0,y1]=toM(0,0),[x1,y0]=toM(W,H);
+ for(let m=Math.ceil(x0/step)*step;m<=x1;m+=step){const [x]=toPx([m,0]);
+  ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke();if(Math.round(m/step)%2==0&&Math.abs(m)>step/2)ctx.fillText(fmtM(m),x+4,H-6)}
+ for(let m=Math.ceil(y0/step)*step;m<=y1;m+=step){const [,y]=toPx([0,m]);
+  ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke();if(Math.round(m/step)%2==0&&Math.abs(m)>step/2&&y<H-30)ctx.fillText(fmtM(m),5,y-4)}
+ const [sx,sy]=toPx(S.src);
+ overlays();
+ S.mics.forEach((m,i)=>{const [x,y]=toPx(m);ctx.setLineDash([8,8]);ctx.lineWidth=1.5;ctx.strokeStyle=COL[i];ctx.beginPath();ctx.moveTo(sx,sy);ctx.lineTo(x,y);ctx.stroke();ctx.setLineDash([]);
+  const d=Math.hypot(m[0]-S.src[0],m[1]-S.src[1],+z.value);ctx.fillStyle=COL[i];ctx.font='bold 18px system-ui';ctx.fillText(d.toFixed(0)+' m',(x+sx)/2+6,(y+sy)/2-6)});
+ S.mics.forEach((m,i)=>{const [x,y]=toPx(m);ctx.fillStyle=COL[i];ctx.fillRect(x-13,y-13,26,26);ctx.fillStyle='#fff';ctx.font='bold 17px system-ui';ctx.fillText(i+1,x-5,y+6)});
+ ctx.fillStyle=css('--src');ctx.beginPath();ctx.arc(sx,sy,14,0,7);ctx.fill();ctx.strokeStyle='#fff';ctx.lineWidth=2;ctx.stroke();
+}
+let drag=null,pan=null;
+const pt=e=>{const r=cv.getBoundingClientRect();return [(e.clientX-r.left)*W/r.width,(e.clientY-r.top)*H/r.height]};
+const hit=(x,y)=>{const near=p=>Math.hypot(toPx(p)[0]-x,toPx(p)[1]-y)<28;if(near(S.src))return 'src';const i=S.mics.findIndex(near);return i<0?null:i};
+cv.onpointerdown=e=>{const [x,y]=pt(e);drag=hit(x,y);if(drag===null){pan={x,y,cx:V.cx,cy:V.cy};cv.style.cursor='grabbing'}cv.setPointerCapture(e.pointerId)};
+cv.onpointermove=e=>{const [x,y]=pt(e);
+ if(pan){V.cx=pan.cx-(x-pan.x)/V.sc;V.cy=pan.cy+(y-pan.y)/V.sc;draw();return}
+ if(drag===null){cv.style.cursor=hit(x,y)===null?'grab':'pointer';return}
+ const p=toM(x,y).map(v=>clamp(Math.round(v),-LIM,LIM));
+ if(drag==='src')S.src=p;else S.mics[drag]=p;draw()};
+cv.onpointerup=()=>{if(pan){pan=null;cv.style.cursor='grab';return}if(drag!==null){drag=null;run()}};
+function zoomAt(f,x=W/2,y=H/2){const b=toM(x,y);V.sc=clamp(V.sc*f,SCMIN,SCMAX);const a=toM(x,y);V.cx+=b[0]-a[0];V.cy+=b[1]-a[1];draw()}
+cv.addEventListener('wheel',e=>{e.preventDefault();zoomAt(Math.exp(-e.deltaY*0.0015),...pt(e))},{passive:false});
+zin.onclick=()=>zoomAt(1.5);zout.onclick=()=>zoomAt(1/1.5);
+zfit.onclick=()=>{const P=[S.src,...S.mics],xs=P.map(p=>p[0]),ys=P.map(p=>p[1]),
+ w=Math.max(...xs)-Math.min(...xs)||1,h=Math.max(...ys)-Math.min(...ys)||1;
+ V.sc=clamp(Math.min(W/(w*1.4),H/(h*1.4)),SCMIN,SCMAX);V.cx=(Math.max(...xs)+Math.min(...xs))/2;V.cy=(Math.max(...ys)+Math.min(...ys))/2;draw()};
+const upd=()=>{snrv.textContent=snr.value+' dB SNR = '+(+snr.value+ +bgl.value)+' dB SPL';bgv.textContent=bgl.value+' dB SPL';zv.textContent=z.value+' m';stv.textContent=(+start.value).toFixed(1)+' s';draw()};
+snr.oninput=z.oninput=start.oninput=upd;bgl.oninput=()=>{upd();table()};snr.onchange=z.onchange=start.onchange=same.onchange=voc.onchange=()=>{voc.blur();run()};
+addm.onclick=()=>{if(S.mics.length<MAXM){S.mics.push(toM(W/2,H/2).map(Math.round));run()}};rmm.onclick=()=>{if(S.mics.length>2){S.mics.pop();run()}};
+reseed.onclick=()=>{S.seed++;run()};
+let pending=false,inflight=false;
+async function run(){
+ draw();if(inflight){pending=true;return}inflight=true;busy.textContent='Synthesising…';
+ try{const r=await fetch('/synthesise',{method:'POST',body:JSON.stringify({mics:S.mics,src:S.src,z:+z.value,snr:+snr.value,seed:S.seed,call:voc.value,same_bg:same.checked,start:+start.value})});
+  const d=await r.json();if(d.error)throw d.error;S.data=d;show(d);busy.textContent=d.placed?'':'The call could not be placed'+(d.log&&d.log.length?': '+d.log[0].trim():'')}
+ catch(e){busy.textContent='Error: '+e}
+ inflight=false;if(pending){pending=false;run()}}
+let audio=[],cur=null,raf=0;
+let CM=[];const colour=v=>CM[Math.round(v*255)]||[0,0,0];
+function show(d){
+ audio.forEach(a=>a.pause());audio=[];rows.innerHTML='';
+ d.streams.forEach((s,i)=>{
+  const row=document.createElement('div');row.className='row';
+  const ny=d.sr/2000,fax=[1,.75,.5,.25,0].map((k,j)=>`<span style="top:${j*25}%">${+(k*ny).toFixed(1)} kHz</span>`).join('');
+  row.innerHTML=`<div class=rh><span class=dot style="background:${COL[i]}"></span><b>Mic ${i+1}</b><button>▶ Play</button></div><div class=sp><div class=fa>${fax}</div><div class=cv><canvas></canvas><div class=ph></div></div></div>`;
+  rows.appendChild(row);
+  const c=row.querySelector('canvas');c.width=d.frames;c.height=d.rows;
+  const bin=atob(s.spec),im=new ImageData(d.frames,d.rows);
+  for(let y=0;y<d.rows;y++)for(let x=0;x<d.frames;x++){const v=bin.charCodeAt(y*d.frames+x)/255,[r,g,b]=colour(v),o=(y*d.frames+x)*4;im.data.set([r,g,b,255],o)}
+  c.getContext('2d').putImageData(im,0,0);
+  const a=new Audio('data:audio/wav;base64,'+s.wav);audio.push(a);
+  const ph=row.querySelector('.ph'),btn=row.querySelector('button');
+  row.onclick=()=>sel(i);btn.onclick=e=>{e.stopPropagation();sel(i);toggle()};
+  a.onplay=()=>btn.textContent='❚❚ Pause';a.onpause=()=>btn.textContent='▶ Play';a.onended=()=>{a.currentTime=0;ph.style.left='0'};
+  row.querySelector('.cv').onclick=ev=>{const r=ev.currentTarget.getBoundingClientRect();a.currentTime=(ev.clientX-r.left)/r.width*d.duration;ph.style.left=(ev.clientX-r.left)/r.width*100+'%'};
+  a.ontimeupdate=()=>ph.style.left=a.currentTime/d.duration*100+'%';
+ });
+ table();
+ document.documentElement.style.setProperty('--sh',Math.max(90,Math.min(210,(innerHeight-70)/d.streams.length-58))+'px');
+ let ax='';for(let k=0;k<=d.duration;k+=1)ax+=`<span style="left:${k/d.duration*100}%">${k} s</span>`;
+ const tx=document.createElement('div');tx.id='tax';tx.innerHTML=ax;rows.appendChild(tx);
+ sel(Math.min(cur||0,d.streams.length-1));
+}
+const SUP={'-':'⁻','0':'⁰','1':'¹','2':'²','3':'³','4':'⁴','5':'⁵','6':'⁶','7':'⁷','8':'⁸','9':'⁹'};
+const sci=x=>{const e=Math.floor(Math.log10(x)),m=x/10**e;return m.toFixed(1)+'×10'+String(e).replace(/./g,c=>SUP[c])};
+function table(){
+ const d=S.data;if(!d)return;
+ let t='<tr><th>Mic<th>Distance<th>Delay<th>SNR<th>Received<th>Call</tr>';
+ d.streams.forEach((s,i)=>{
+  const e=s.event,lab=e?({present:'labelled',weak:'audible, unlabelled',absent:'not in stream'}[e.status]):'none placed',
+   has=e&&e.snr_db!=null,spl=has?+bgl.value+e.snr_db:null;
+  t+=`<tr><td style="color:${COL[i]}">● ${i+1}<td>${e?e.distance_m.toFixed(1)+' m':'–'}<td>${e?(e.delay_samples/d.sr*1000).toFixed(0)+' ms':'–'}<td>${has?e.snr_db.toFixed(0)+' dB':'–'}<td>${has?spl.toFixed(0)+' dB SPL · '+sci(1e-12*10**(spl/10))+' W/m²':'–'}<td>${lab}</tr>`});
+ tbl.innerHTML=t}
+function sel(i){cur=i;[...rows.querySelectorAll('.row')].forEach((r,j)=>r.classList.toggle('sel',j===i))}
+function toggle(){const a=audio[cur];if(!a)return;if(!a.paused){a.pause();return}audio.forEach(o=>o.pause());a.play();tick()}
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();document.activeElement.blur();toggle()}});
+function tick(){cancelAnimationFrame(raf);const a=audio[cur];if(!a||a.paused)return;
+ rows.querySelectorAll('.row')[cur].querySelector('.ph').style.left=a.currentTime/S.data.duration*100+'%';raf=requestAnimationFrame(tick)}
+let MAXM=4;
+(async()=>{CM=(await (await fetch('/cmap')).text()).trim().split('\n').map(l=>l.split(',').map(Number));
+ const info=await (await fetch('/info')).json();MAXM=info.max_mics;start.max=info.length_s;
+ voc.innerHTML=info.calls.map(x=>`<option>${x}</option>`).join('');upd();run()})();
+</script>

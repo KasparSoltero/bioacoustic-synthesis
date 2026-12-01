@@ -179,6 +179,27 @@ distance, delay in samples, SNR, start sample, and whether the call is `present`
 `weak` (audible but unlabelled) or `absent` (outside that window, or outside that
 background's band).
 
+### Localisation demo
+
+An interactive page for getting a feel for the multi-microphone simulation:
+drag a source and two to four microphones around a map, set the source level,
+height and call, and hear and see what each microphone records. Every change
+runs the real pipeline for one call.
+
+```bash
+git clone https://github.com/KasparSoltero/bioacoustic-synthesis
+cd bioacoustic-synthesis
+pip install -e .
+python demos/localisation/server.py        # opens http://127.0.0.1:8765
+```
+
+The demos live in `demos/` in the repository and are not part of the installed
+package. With no arguments the localisation demo generates a few synthetic calls and backgrounds, so
+it runs without any data. Pass `-c config.yaml` to use the vocalisations and
+backgrounds from your own config instead (its `localisation` block is replaced by
+the positions on the page). `-p` sets the port and `--no-browser` skips opening
+a tab.
+
 ## Licence
 
 GNU GPLv3
