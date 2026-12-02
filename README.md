@@ -197,7 +197,9 @@ The demos live in `demos/` in the repository and are not part of the installed
 package. With no arguments the localisation demo generates a few synthetic calls and backgrounds, so
 it runs without any data. Pass `-c config.yaml` to use the vocalisations and
 backgrounds from your own config instead (its `localisation` block is replaced by
-the positions on the page). `-p` sets the port and `--no-browser` skips opening
+the positions on the page). You can also upload your own clips (wav, flac, ogg or
+mp3) from the page; they should be isolated calls, since anything else in the file
+is mixed in with the call. Uploads last until the demo stops. `-p` sets the port and `--no-browser` skips opening
 a tab.
 
 ## Licence

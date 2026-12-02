@@ -30,6 +30,7 @@ table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:3px 6px;
   <div><label>Source height <span id=zv></span></label><input id=z type=range min=0 max=30 value=2></div>
   <div><label>Background level (assumed) <span id=bgv></span></label><input id=bgl type=range min=20 max=80 value=40></div>
   <div><label>Vocalisation</label><select id=voc style="width:100%;font:inherit;padding:4px"></select></div>
+  <div><label>Upload clips <span>wav, flac, ogg, mp3</span></label><input type=file id=up multiple accept=".wav,.flac,.ogg,.mp3,audio/*" style="width:100%;font:inherit"></div>
   <div><label>Call start at nearest mic <span id=stv></span></label><input id=start type=range min=0 max=10 step=0.1 value=2></div>
   <div style="display:flex;gap:8px;align-items:center"><button id=addm>+ mic</button><button id=rmm>− mic</button><button id=reseed>New noise / call</button></div>
   <label style="justify-content:flex-start;gap:8px"><input type=checkbox id=same checked>Same background at every mic</label>
@@ -156,7 +157,17 @@ addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();document.
 function tick(){cancelAnimationFrame(raf);const a=audio[cur];if(!a||a.paused)return;
  rows.querySelectorAll('.row')[cur].querySelector('.ph').style.left=a.currentTime/S.data.duration*100+'%';raf=requestAnimationFrame(tick)}
 let MAXM=4;
+const esc=x=>x.replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+function setCalls(list,pick){const cur=pick||voc.value;voc.innerHTML=list.map(x=>`<option>${esc(x)}</option>`).join('');if(list.includes(cur))voc.value=cur}
+up.onchange=async()=>{
+ const fs=[...up.files];up.value='';if(!fs.length)return;let last=null,errs=[];
+ for(const f of fs){busy.textContent=`Uploading ${f.name}…`;
+  try{const r=await fetch('/upload',{method:'POST',headers:{'X-Filename':encodeURIComponent(f.name)},body:f}),d=await r.json();
+   if(d.error)throw d.error;setCalls(d.calls,d.call);last=d.call}
+  catch(e){errs.push(f.name+': '+e)}}
+ busy.textContent=errs.length?'Upload failed: '+errs.join('; '):'';
+ if(last){voc.value=last;run()}};
 (async()=>{CM=(await (await fetch('/cmap')).text()).trim().split('\n').map(l=>l.split(',').map(Number));
  const info=await (await fetch('/info')).json();MAXM=info.max_mics;start.max=info.length_s;
- voc.innerHTML=info.calls.map(x=>`<option>${x}</option>`).join('');upd();run()})();
+ setCalls(info.calls);upd();run()})();
 </script>

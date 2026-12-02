@@ -17,6 +17,7 @@ import copy
 import io
 import json
 import random
+import re
 import tempfile
 import threading
 import traceback
@@ -24,8 +25,10 @@ import wave
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import unquote
 
 import numpy as np
+import soundfile as sf
 import torch
 
 from bioacoustic_synthesis.catalog import AudioRecord, Catalog
@@ -35,6 +38,8 @@ from bioacoustic_synthesis.synthesis import SoundscapeSynthesiser
 HERE = Path(__file__).resolve().parent
 MAX_MICS = 4
 CALLS_PER_CLASS = 8
+UPLOAD_EXTENSIONS = {'.wav', '.flac', '.ogg', '.mp3'}
+MAX_UPLOAD_BYTES = 50 * 1024 * 1024
 
 
 class _OneCall:
@@ -78,7 +83,8 @@ def _wav_b64(x: np.ndarray, sr: int, peak: float) -> str:
 
 
 class LocalisationDemo:
-    def __init__(self, config: Config):
+    def __init__(self, config: Config, upload_dir: Path):
+        self.upload_dir = Path(upload_dir)
         cfg = copy.deepcopy(config)
         s = cfg.synthesis
         s.positive_overlay_range = (1, 1)   # one source, one call, no distractors
@@ -109,6 +115,32 @@ class LocalisationDemo:
             'mics': mics, 'speed_of_sound': self.speed_of_sound,
             'source': {'mode': 'fixed', 'position': src},
             'source_snr_db_range': [snr, snr], 'background_spread': self.background_spread})
+
+    def add_upload(self, filename: str, data: bytes) -> str:
+        """Saves an uploaded clip and offers it as a call; returns its name.
+        It is used as-is, so it should be an isolated call: any noise in it is
+        mixed in along with the call."""
+        name = Path(filename).name
+        ext = Path(name).suffix.lower()
+        if ext not in UPLOAD_EXTENSIONS:
+            raise ValueError(f"unsupported file type {ext or '(none)'}; use {', '.join(sorted(UPLOAD_EXTENSIONS))}")
+        stem = re.sub(r'[^\w.-]+', '_', Path(name).stem).strip('._') or 'clip'
+        with self.lock:
+            self.upload_dir.mkdir(parents=True, exist_ok=True)
+            path, n = self.upload_dir / f"{stem}{ext}", 2
+            while path.exists():
+                path, n = self.upload_dir / f"{stem}-{n}{ext}", n + 1
+            path.write_bytes(data)
+            try:
+                info = sf.info(str(path))
+                if info.frames == 0:
+                    raise ValueError("it contains no audio")
+            except Exception:  # noqa: BLE001 - any decode failure is the file's fault
+                path.unlink()
+                raise ValueError(f"could not read {name} as audio") from None
+            key = f"uploaded / {path.name}"
+            self.calls = {key: AudioRecord(path=path, label='uploaded'), **self.calls}
+        return key
 
     def info(self) -> dict:
         return {'calls': list(self.calls), 'length_s': self.base.synthesis.length_seconds,
@@ -182,12 +214,20 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(404, b'not found', 'text/plain')
 
     def do_POST(self):
-        if self.path != '/synthesise':
+        if self.path not in ('/synthesise', '/upload'):
             self._send(404, b'not found', 'text/plain')
             return
         try:
-            req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            body, code = json.dumps(self.server.demo.synthesise(req)).encode(), 200
+            size = int(self.headers['Content-Length'])
+            if self.path == '/upload':
+                if size > MAX_UPLOAD_BYTES:
+                    raise ValueError(f"file is over {MAX_UPLOAD_BYTES // 2 ** 20} MB")
+                demo = self.server.demo
+                key = demo.add_upload(unquote(self.headers.get('X-Filename', 'clip.wav')), self.rfile.read(size))
+                body, code = json.dumps({'call': key, **demo.info()}).encode(), 200
+            else:
+                req = json.loads(self.rfile.read(size))
+                body, code = json.dumps(self.server.demo.synthesise(req)).encode(), 200
         except Exception as e:  # noqa: BLE001 - reported to the page
             traceback.print_exc()
             body, code = json.dumps({'error': str(e)}).encode(), 500
@@ -213,7 +253,7 @@ def main(argv=None):
             from example_data import write_example_dataset
             print("No --config given: using generated example calls and backgrounds.")
             config = load_config(str(write_example_dataset(Path(tmp))))
-        demo = LocalisationDemo(config)
+        demo = LocalisationDemo(config, upload_dir=Path(tmp) / 'uploads')
 
         try:
             server = ThreadingHTTPServer((args.host, args.port), _Handler)
