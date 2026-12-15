@@ -380,8 +380,10 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
         _write_localisation_manifest(out_dir, config)
         events_file = open(out_dir / "scene_events.csv", 'w', newline='')
         events = csv.writer(events_file)
+        atmosphere = config.localisation.atmosphere is not None
         events.writerow(['soundscape', 'event', 'source', 'species', 'src_x', 'src_y', 'src_z',
-                         'mic', 'status', 'note', 'distance_m', 'delay_samples', 'snr_db', 'start_sample'])
+                         'mic', 'status', 'note', 'distance_m', 'delay_samples', 'snr_db', 'start_sample']
+                        + (['absorption_db'] if atmosphere else []))
 
     n_soundscapes = config.synthesis.n_soundscapes
 
@@ -426,7 +428,9 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
                         events.writerow([idx, e, rec.path, rec.label, f"{x:.3f}", f"{y:.3f}", f"{z:.3f}", m,
                                          info['status'], info['note'], f"{info['distance_m']:.3f}", info['delay_samples'],
                                          '' if info['snr_db'] is None else f"{info['snr_db']:.2f}",
-                                         '' if info['start_sample'] is None else info['start_sample']])
+                                         '' if info['start_sample'] is None else info['start_sample']]
+                                        + ([('' if info.get('absorption_db') is None else f"{info['absorption_db']:.2f}")]
+                                           if atmosphere else []))
                 events_file.flush()
             if progress:
                 progress(idx + 1, n_soundscapes)
@@ -456,6 +460,10 @@ def _write_localisation_manifest(out_dir: Path, config):
         'sample_rate': config.synthesis.sample_rate,
         'source_snr_db_range_at_1m': list(loc.source_snr_db_range),
     }
+    if loc.atmosphere is not None:
+        manifest['atmosphere'] = {'model': 'ISO 9613-1', 'temperature_c': loc.atmosphere.temperature_c,
+                                  'relative_humidity': loc.atmosphere.relative_humidity,
+                                  'pressure_kpa': loc.atmosphere.pressure_kpa}
     with open(out_dir / 'localisation.yaml', 'w') as f:
         yaml.dump(manifest, f, sort_keys=False)
 

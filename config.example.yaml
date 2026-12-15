@@ -92,4 +92,11 @@ proportions:
 #   source_snr_db_range: [20, 90]
 #   background_spread: 5       # extra mics' background seeds come from this many
 #                              # clips nearest the first mic's seed
+#   # Optional: air absorption (ISO 9613-1), rising steeply with frequency, over
+#   # each path beyond 1 m. Omit for spherical spreading only. `true` = defaults.
+#   # At 40 kHz about 0.6-1.3 dB/m depending on weather; at 4 kHz 0.02-0.05 dB/m.
+#   atmosphere:
+#     temperature_c: 20
+#     relative_humidity: 70    # percent
+#     pressure_kpa: 101.325
 

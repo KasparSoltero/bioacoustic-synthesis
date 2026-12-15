@@ -162,6 +162,24 @@ hears it:
   range needs to be much higher than `snr_db_range`: 20 to 90 dB is reasonable
   for birds, where 50 m costs 34 dB. A source's position and level are held
   across its repetitions.
+* **Air absorption (optional).** Add an `atmosphere` block and the air also
+  absorbs sound along each path beyond 1 m, by the ISO 9613-1 coefficient for
+  the given temperature, relative humidity and pressure (defaults 20 °C, 70 %,
+  101.325 kPa; `atmosphere: true` uses them). It is a zero-phase filter, so it
+  changes the call's spectrum and level but not its arrival time. It matters
+  little for most bird calls (0.02–0.05 dB/m at 4 kHz) and a lot for
+  ultrasound: at 40 kHz it is 0.6–1.3 dB/m depending on the weather, so a bat
+  call 20 m away loses another 11–21 dB. Each stream's `snr_db` is then
+  measured after absorption, and `scene_events.csv` gains an `absorption_db`
+  column.
+
+  ```yaml
+  localisation:
+    atmosphere:
+      temperature_c: 12
+      relative_humidity: 85    # percent
+      pressure_kpa: 101.325
+  ```
 * **Backgrounds.** Each microphone has its own background and its own negatives,
   but the backgrounds are similar: the first is a random clip, and each other
   seed is drawn from the `background_spread` clips nearest it in spectral-profile

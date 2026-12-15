@@ -39,7 +39,8 @@ class Scene:
     events[k]['streams'][m] holds, for event k at microphone m: status
     ('present', 'weak' = audible but unlabelled, 'absent' = not rendered there:
     off the window, or out of that background's band), note, distance_m,
-    delay_samples, snr_db and start_sample. In a single-stream scene the
+    delay_samples, snr_db, start_sample and absorption_db (atmospheric
+    absorption in dB, None without an atmosphere). In a single-stream scene the
     geometry fields are None."""
     streams: List[StreamResult]
     events: List[Dict[str, Any]]
@@ -186,11 +187,15 @@ class SoundscapeSynthesiser:
     # --- Phase 3: one positive placement at one stream ------------------------
 
     def _place(self, st: _Stream, orig_wf: Waveform, start_offset: int, snr_db: float,
-               pos_record: AudioRecord) -> Dict[str, Any]:
+               pos_record: AudioRecord, distance_m: Optional[float] = None) -> Dict[str, Any]:
         """Scale, filter and label `orig_wf` placed at `start_offset` in stream
         `st`, without mixing it in. status is 'ok', 'weak' (the mask is too small
         or there is no valid label geometry) or 'skip' (nothing usable lands in
-        the window)."""
+        the window).
+
+        distance_m (multi-microphone scenes) applies atmospheric absorption
+        when the localisation config has an atmosphere: snr_db is then the level
+        before absorption, and the returned snr_db the level after it."""
         cfg = self.config
         pos_wf = Waveform(orig_wf.tensor.clone(), orig_wf.sample_rate)
         pos_wf.original_nyquist = orig_wf.original_nyquist
@@ -232,6 +237,17 @@ class SoundscapeSynthesiser:
         if gain <= 0.0:
             return {'status': 'skip', 'reason': 'no in-band energy'}
         pos_wf.tensor = pos_wf.tensor * gain
+
+        # 5b. Atmospheric absorption over this path (multi-microphone scenes
+        #     with an atmosphere configured). Scaling came first, so snr_db stays
+        #     the spreading-only level; the SNR is then re-measured after it.
+        absorption_db = None
+        if distance_m is not None and self.geometry is not None and self.geometry.cfg.atmosphere is not None:
+            pos_wf.tensor = self.geometry.absorb(pos_wf.tensor, distance_m)
+            g0, _, _ = self._weighted_snr_gain(pos_wf, st.wf, actual_start_sample, st.bp_hp_bin, eff_lp_bin, 0.0)
+            new_snr = -20.0 * math.log10(g0) if g0 > 0.0 else -float('inf')
+            absorption_db = snr_db - new_snr
+            snr_db = new_snr
 
         # Fade clip edges AFTER scaling to ensure any brickwall FFT ringing
         # from the earlier bandpass is cleanly tapered to exactly 0.0 at the boundaries.
@@ -275,7 +291,7 @@ class SoundscapeSynthesiser:
         surviving_px = np.count_nonzero(np.array(bp_mask_img))
 
         out = {'status': 'ok', 'reason': '', 'pos_wf': pos_wf, 'start': actual_start_sample,
-               'gain': gain, 'snr_db': snr_db, 'box': box,
+               'gain': gain, 'snr_db': snr_db, 'absorption_db': absorption_db, 'box': box,
                'mask': bp_mask if cfg.output.include_masks else None}
         min_px = cfg.synthesis.minimum_mask_area_px
         is_ignored = pos_record.label in cfg.output.ignore_classes
@@ -384,7 +400,8 @@ class SoundscapeSynthesiser:
                 continue
 
             snr_ref = group_snr[ref] if geo else random.uniform(*cfg.synthesis.snr_db_range)
-            res_ref = self._place(streams[ref], original_pos_wf, start_offset, snr_ref, pos_record)
+            res_ref = self._place(streams[ref], original_pos_wf, start_offset, snr_ref, pos_record,
+                                  distance_m=float(prop.distances[ref]) if geo else None)
             if res_ref['status'] != 'ok':
                 print(f"            [Skip] {pos_record.path.name}: {res_ref['reason']} (attempt {attempt})")
                 current_pos_record = None
@@ -395,7 +412,7 @@ class SoundscapeSynthesiser:
             for m, st in enumerate(streams):
                 if m != ref:
                     results[m] = self._place(st, original_pos_wf, start_offset + prop.delays[m],
-                                             group_snr[m], pos_record)
+                                             group_snr[m], pos_record, distance_m=float(prop.distances[m]))
 
             is_ignored = pos_record.label in cfg.output.ignore_classes
             event = {'play_idx': successful_plays, 'record': pos_record, 'source_pos': None,
@@ -408,7 +425,8 @@ class SoundscapeSynthesiser:
                         'note': res['reason'],
                         'distance_m': float(prop.distances[m]) if geo else None,
                         'delay_samples': int(prop.delays[m]) if geo else None,
-                        'snr_db': res.get('snr_db'), 'start_sample': res.get('start')}
+                        'snr_db': res.get('snr_db'), 'start_sample': res.get('start'),
+                        'absorption_db': res.get('absorption_db')}
                 event['streams'].append(info)
                 if res['status'] == 'skip':
                     print(f"            [Mic {m}] {pos_record.path.name}: {res['reason']}")

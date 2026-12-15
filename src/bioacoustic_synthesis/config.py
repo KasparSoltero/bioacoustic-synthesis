@@ -88,6 +88,16 @@ class SourceConfig:
     position: Optional[Tuple[float, float, float]] = None
 
 @dataclass
+class AtmosphereConfig:
+    """Air the sound travels through, for frequency-dependent atmospheric
+    absorption (ISO 9613-1). Absorption rises steeply with frequency and depends
+    on temperature and humidity: at 40 kHz about 0.6 dB/m at 0 C / 80 % RH and
+    1.3 dB/m at 20 C / 70 % RH; at 4 kHz 0.02-0.05 dB/m."""
+    temperature_c: float = 20.0
+    relative_humidity: float = 70.0     # percent
+    pressure_kpa: float = 101.325
+
+@dataclass
 class LocalisationConfig:
     """Several microphones hearing the same events (localisation.py). Positions
     are metres in one shared frame."""
@@ -100,6 +110,9 @@ class LocalisationConfig:
     # Each extra microphone's background seed is drawn from this many clips
     # nearest to the first microphone's seed.
     background_spread: int = 5
+    # Atmospheric absorption along each path, beyond the 1 m reference. None
+    # (the default) = spherical spreading only.
+    atmosphere: Optional[AtmosphereConfig] = None
 
 @dataclass
 class Config:
@@ -176,7 +189,31 @@ def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
                              background_spread=int(raw.get('background_spread', 5)))
     if loc.speed_of_sound <= 0 or loc.background_spread < 1:
         raise ValueError("localisation.speed_of_sound and background_spread must be positive")
+    loc.atmosphere = _parse_atmosphere(raw.get('atmosphere'))
     return loc
+
+
+def _parse_atmosphere(raw) -> Optional[AtmosphereConfig]:
+    """Absent, null or false: no absorption. true or {}: the defaults (20 C,
+    70 % RH, 101.325 kPa). A mapping overrides any of them."""
+    if raw is None or raw is False:
+        return None
+    if raw is True:
+        raw = {}
+    if not isinstance(raw, dict):
+        raise ValueError("localisation.atmosphere must be true, or a mapping of temperature_c, "
+                         f"relative_humidity and pressure_kpa; got {raw!r}")
+    unknown = set(raw) - {'temperature_c', 'relative_humidity', 'pressure_kpa'}
+    if unknown:
+        raise ValueError(f"localisation.atmosphere: unknown key(s) {sorted(unknown)}")
+    atm = AtmosphereConfig(**{k: float(v) for k, v in raw.items()})
+    if not -50.0 <= atm.temperature_c <= 60.0:
+        raise ValueError("localisation.atmosphere.temperature_c must be within -50..60")
+    if not 0.0 < atm.relative_humidity <= 100.0:
+        raise ValueError("localisation.atmosphere.relative_humidity must be in (0, 100] percent")
+    if not atm.pressure_kpa > 0.0:
+        raise ValueError("localisation.atmosphere.pressure_kpa must be positive")
+    return atm
 
 def _ensure_list(val) -> List[str]:
     if isinstance(val, str):
