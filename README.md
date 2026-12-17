@@ -136,7 +136,9 @@ unisolated source clips, for comparing what the isolation contributes.
 
 Adding a `localisation` block to the config simulates a source heard by several
 microphones, for training localisation or multi-stream models. It is off when the
-block is absent or lists fewer than two microphones.
+block is absent, or lists one microphone with neither source motion nor an
+atmosphere (see below; with either, one microphone simulates a single recording
+of a moving or distant source).
 
 ```yaml
 localisation:
@@ -180,6 +182,35 @@ hears it:
       relative_humidity: 85    # percent
       pressure_kpa: 101.325
   ```
+* **Moving sources (optional).** Add `motion` under `source` and the source flies
+  in a straight line at constant velocity, through all its repetitions. Its
+  `position` (or random draw) is where it is when its first call starts. Each
+  microphone's copy is rendered sample by sample from the moving path: the delay
+  changes during the call, the pitch shifts by Doppler (a 4 kHz call at 20 m/s
+  is heard at 4242 Hz approaching and 3784 Hz receding), and spreading and
+  absorption follow the distance at each moment. Delays are exact rather than
+  rounded to whole samples. This also works with a single microphone. Off, it
+  costs nothing; on, generation takes about 10 % longer.
+
+  ```yaml
+  localisation:
+    source:
+      mode: random
+      max_radius_m: 30
+      z: [2, 15]
+      motion:
+        speed_m_s: [3, 10]     # horizontal; number or [min, max]
+        heading_deg: 45        # counter-clockwise from +x; omit for random
+        climb_m_s: [-1, 1]     # vertical; number or [min, max]
+        # velocity: [5, 0, 0]  # an explicit vector instead
+  ```
+
+  `scene_events.csv` then gains `vel_x`, `vel_y`, `vel_z`, `emit_start_s` and
+  `arrival_s`: the source was at `src_x/y/z` when the call started at
+  `emit_start_s` (scene seconds), and each microphone heard its first sample at
+  `arrival_s`. Its position at any time is `src + vel * (t - emit_start_s)`.
+  With one microphone the dataset keeps the ordinary single-stream layout, with
+  `scene_events.csv` and `localisation.yaml` beside it.
 * **Backgrounds.** Each microphone has its own background and its own negatives,
   but the backgrounds are similar: the first is a random clip, and each other
   seed is drawn from the `background_spread` clips nearest it in spectral-profile

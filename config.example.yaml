@@ -85,6 +85,14 @@ proportions:
 #     max_radius_m: 50         # random mode
 #     z: [0, 30]               # random mode, required: one height or a [min, max] range (m)
 #     # position: [10, 5, 2]   # fixed mode
+#     # Optional: the source moves in a straight line at constant velocity
+#     # (Doppler shift, changing delays). position is where it is when its first
+#     # call starts. Either an explicit velocity, or a speed with a heading.
+#     # motion:
+#     #   speed_m_s: [3, 10]     # number or [min, max], horizontal
+#     #   heading_deg: 45        # counter-clockwise from +x; omit for random
+#     #   climb_m_s: 0           # number or [min, max], vertical
+#     #   # velocity: [5, 0, 0]  # instead of the three above
 #   # SNR of a source 1 m from a microphone, against that stream's own background.
 #   # Spherical spreading subtracts 20*log10(distance in m) at each microphone, so
 #   # this must be far higher than synthesis.snr_db_range: a source 50 m away is

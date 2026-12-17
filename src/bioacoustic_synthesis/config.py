@@ -78,14 +78,28 @@ class SpectrogramConfig:
     log_base: float = 10.0
 
 @dataclass
+class MotionConfig:
+    """A source moving in a straight line at constant velocity. Either an
+    explicit `velocity` (m/s, [vx, vy, vz]) or a speed drawn from `speed_m_s`
+    in the horizontal plane, heading `heading_deg` (counter-clockwise from +x;
+    None = uniform at random), plus a vertical speed from `climb_m_s`."""
+    velocity: Optional[Tuple[float, float, float]] = None
+    speed_m_s: Tuple[float, float] = (0.0, 0.0)
+    heading_deg: Optional[float] = None
+    climb_m_s: Tuple[float, float] = (0.0, 0.0)
+
+@dataclass
 class SourceConfig:
     """Where the vocalising source is. `random` draws each source in a disc of
     `max_radius_m` around the centroid of the microphones, with z drawn from
-    `z`; `fixed` puts every source at `position`."""
+    `z`; `fixed` puts every source at `position`. With `motion` the position
+    is where the source is when its first call starts, and it keeps moving
+    through all its calls."""
     mode: str = 'random'
     max_radius_m: float = 0.0
     z: Optional[Tuple[float, float]] = None
     position: Optional[Tuple[float, float, float]] = None
+    motion: Optional[MotionConfig] = None
 
 @dataclass
 class AtmosphereConfig:
@@ -151,13 +165,18 @@ def _vec3(val, what: str) -> Tuple[float, float, float]:
     return tuple(float(v) for v in val)
 
 def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
-    """None when no localisation is configured or fewer than two microphones
-    are given; a malformed block is an error."""
+    """None when no localisation is configured, or when one microphone is
+    given without source motion or an atmosphere (nothing to simulate); a
+    malformed block is an error. One microphone with motion or an atmosphere
+    simulates the source's distance, movement and air absorption for that
+    single recording."""
     if not raw or not raw.get('mics'):
         return None
     mics = [_vec3(m, f"localisation.mics[{i}]") for i, m in enumerate(raw['mics'])]
-    if len(mics) < 2:
-        print("[Config] localisation has fewer than two microphones: no localisation simulation.")
+    propagation = bool((raw.get('source') or {}).get('motion')) or raw.get('atmosphere') not in (None, False)
+    if len(mics) < 2 and not propagation:
+        print("[Config] localisation has fewer than two microphones and no source motion or atmosphere: "
+              "no localisation simulation.")
         return None
 
     src_raw = dict(raw.get('source') or {})
@@ -177,6 +196,7 @@ def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
         source = SourceConfig('fixed', position=_vec3(src_raw.get('position'), "localisation.source.position"))
     else:
         raise ValueError(f"localisation.source.mode must be 'random' or 'fixed', got {mode!r}")
+    source.motion = _parse_motion(src_raw.get('motion'))
 
     if 'source_snr_db_range' not in raw:
         raise ValueError("localisation.source_snr_db_range is required: the SNR in dB of a source 1 m "
@@ -191,6 +211,41 @@ def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
         raise ValueError("localisation.speed_of_sound and background_spread must be positive")
     loc.atmosphere = _parse_atmosphere(raw.get('atmosphere'))
     return loc
+
+
+def _range(val, what: str) -> Tuple[float, float]:
+    """A number or [min, max]."""
+    r = (float(val), float(val)) if isinstance(val, (int, float)) else tuple(float(v) for v in val)
+    if len(r) != 2 or r[0] > r[1]:
+        raise ValueError(f"{what} must be a number or [min, max], got {val!r}")
+    return r
+
+
+def _parse_motion(raw) -> Optional[MotionConfig]:
+    """Absent, null or false: a still source. A mapping with `velocity`
+    ([vx, vy, vz] m/s), or with `speed_m_s` (number or [min, max]) and
+    optionally `heading_deg` and `climb_m_s` (number or [min, max])."""
+    if raw is None or raw is False:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("localisation.source.motion must be a mapping with velocity, or with speed_m_s "
+                         f"(and optionally heading_deg, climb_m_s); got {raw!r}")
+    unknown = set(raw) - {'velocity', 'speed_m_s', 'heading_deg', 'climb_m_s'}
+    if unknown:
+        raise ValueError(f"localisation.source.motion: unknown key(s) {sorted(unknown)}")
+    if 'velocity' in raw:
+        if set(raw) - {'velocity'}:
+            raise ValueError("localisation.source.motion: give either velocity, or speed_m_s / heading_deg / "
+                             "climb_m_s, not both")
+        return MotionConfig(velocity=_vec3(raw['velocity'], "localisation.source.motion.velocity"))
+    if 'speed_m_s' not in raw:
+        raise ValueError("localisation.source.motion needs velocity or speed_m_s")
+    m = MotionConfig(speed_m_s=_range(raw['speed_m_s'], "localisation.source.motion.speed_m_s"),
+                     heading_deg=None if raw.get('heading_deg') is None else float(raw['heading_deg']),
+                     climb_m_s=_range(raw.get('climb_m_s', 0.0), "localisation.source.motion.climb_m_s"))
+    if m.speed_m_s[0] < 0:
+        raise ValueError("localisation.source.motion.speed_m_s must be >= 0")
+    return m
 
 
 def _parse_atmosphere(raw) -> Optional[AtmosphereConfig]:

@@ -376,14 +376,19 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
     writers = [_StreamWriter(out_dir / f"mic_{k}" if multi else out_dir, config, config_path)
                for k in range(n_streams)]
     events_file = events = None
-    if multi:
+    # Ground truth whenever a geometry is simulated, including one microphone
+    # with source motion or an atmosphere (written beside the plain layout).
+    geometry = config.localisation is not None
+    if geometry:
         _write_localisation_manifest(out_dir, config)
         events_file = open(out_dir / "scene_events.csv", 'w', newline='')
         events = csv.writer(events_file)
         atmosphere = config.localisation.atmosphere is not None
+        motion = config.localisation.source.motion is not None
         events.writerow(['soundscape', 'event', 'source', 'species', 'src_x', 'src_y', 'src_z',
                          'mic', 'status', 'note', 'distance_m', 'delay_samples', 'snr_db', 'start_sample']
-                        + (['absorption_db'] if atmosphere else []))
+                        + (['absorption_db'] if atmosphere else [])
+                        + (['vel_x', 'vel_y', 'vel_z', 'emit_start_s', 'arrival_s'] if motion else []))
 
     n_soundscapes = config.synthesis.n_soundscapes
 
@@ -420,7 +425,7 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
             if quit_requested:
                 break
 
-            if multi:
+            if geometry:
                 for e, event in enumerate(scene.events):
                     rec = event['record']
                     x, y, z = event['source_pos']
@@ -430,7 +435,10 @@ def _generate_single_run(base_config, config_path, out_dir_name, is_raw,
                                          '' if info['snr_db'] is None else f"{info['snr_db']:.2f}",
                                          '' if info['start_sample'] is None else info['start_sample']]
                                         + ([('' if info.get('absorption_db') is None else f"{info['absorption_db']:.2f}")]
-                                           if atmosphere else []))
+                                           if atmosphere else [])
+                                        + ([f"{v:.3f}" for v in event['source_velocity']]
+                                           + [f"{event['emit_start_s']:.6f}", f"{info['arrival_s']:.6f}"]
+                                           if motion else []))
                 events_file.flush()
             if progress:
                 progress(idx + 1, n_soundscapes)
@@ -460,6 +468,12 @@ def _write_localisation_manifest(out_dir: Path, config):
         'sample_rate': config.synthesis.sample_rate,
         'source_snr_db_range_at_1m': list(loc.source_snr_db_range),
     }
+    if loc.source.motion is not None:
+        mo = loc.source.motion
+        manifest['motion'] = ({'velocity_m_s': list(mo.velocity)} if mo.velocity is not None else
+                              {'speed_m_s': list(mo.speed_m_s), 'heading_deg': mo.heading_deg,
+                               'climb_m_s': list(mo.climb_m_s)})
+        manifest['motion']['model'] = 'straight line at constant velocity, from src_x/y/z at emit_start_s'
     if loc.atmosphere is not None:
         manifest['atmosphere'] = {'model': 'ISO 9613-1', 'temperature_c': loc.atmosphere.temperature_c,
                                   'relative_humidity': loc.atmosphere.relative_humidity,

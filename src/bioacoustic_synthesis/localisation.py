@@ -13,6 +13,14 @@ Optionally (localisation.atmosphere) the air also absorbs sound, more at high
 frequencies, by alpha(f) dB per metre from ISO 9613-1. It applies to the path
 beyond the 1 m reference, as a zero-phase filter, so it changes the spectrum and
 level of the call but not its arrival time.
+
+Optionally (localisation.source.motion) the source moves in a straight line at
+constant velocity. Each microphone's copy is then rendered sample by sample:
+for every output sample the emission time is solved from
+t = t_e + |r(t_e) - mic| / c, the call is read at t_e by windowed-sinc
+interpolation, and spreading uses the distance at t_e. Doppler shift, a delay
+that changes during the call and fractional delays all follow from this.
+Absorption is applied in short overlapping blocks at each block's distance.
 """
 
 import math
@@ -27,6 +35,9 @@ import torch
 from bioacoustic_synthesis.config import AtmosphereConfig, LocalisationConfig
 
 REFERENCE_DISTANCE_M = 1.0
+SINC_HALF_TAPS = 16              # windowed-sinc interpolation: 32 taps
+SINC_KAISER_BETA = 8.0
+ABSORB_BLOCK_S = 0.02            # time-varying absorption: 20 ms hop, 40 ms Hann blocks
 
 
 def air_absorption_db_per_m(freq_hz, temperature_c: float = 20.0, relative_humidity: float = 70.0,
@@ -76,6 +87,89 @@ class Propagation:
     loss_db: List[float]     # spherical-spreading loss re 1 m
 
 
+@dataclass
+class Trajectory:
+    """Straight-line motion: position(t) = start + velocity * (t - t0), with t
+    in seconds on the scene's timeline (t = 0 at the first sample of every
+    stream)."""
+    start: np.ndarray        # metres
+    velocity: np.ndarray     # m/s
+    t0: float                # s
+
+    def position(self, t):
+        t = np.asarray(t, dtype=np.float64)
+        return self.start + np.multiply.outer(t - self.t0, self.velocity)
+
+
+def emission_times(arrival_s: np.ndarray, traj: Trajectory, mic: np.ndarray, c: float) -> np.ndarray:
+    """Emission time of the sound heard at `mic` at each of `arrival_s`:
+    solves t = t_e + |r(t_e) - mic| / c by fixed-point iteration, which
+    converges by a factor |v| / c per step (< 1e-12 relative after 6)."""
+    t = np.asarray(arrival_s, dtype=np.float64)
+    te = t - np.linalg.norm(traj.position(t) - mic, axis=-1) / c
+    for _ in range(6):
+        te = t - np.linalg.norm(traj.position(te) - mic, axis=-1) / c
+    return te
+
+
+_SINC_PHASES = 1024
+_sinc_table = None
+
+
+def _kernel_table() -> np.ndarray:
+    """Kaiser-windowed sinc taps for fractional offsets 0, 1/P, ..., 1 (P + 1
+    rows of 2 * SINC_HALF_TAPS), built once."""
+    global _sinc_table
+    if _sinc_table is None:
+        h = SINC_HALF_TAPS
+        k = np.arange(-h + 1, h + 1)
+        u = np.linspace(0.0, 1.0, _SINC_PHASES + 1)[:, None] - k[None, :]
+        _sinc_table = (np.sinc(u) * np.i0(SINC_KAISER_BETA * np.sqrt(np.clip(1.0 - (u / h) ** 2, 0.0, 1.0)))
+                       / np.i0(SINC_KAISER_BETA))
+    return _sinc_table
+
+
+def sinc_interpolate(x: np.ndarray, pos: np.ndarray, chunk: int = 1 << 16) -> np.ndarray:
+    """x read at fractional sample positions `pos` (zero outside x), with a
+    Kaiser-windowed sinc of 2 * SINC_HALF_TAPS taps, from a table of 1024
+    phases interpolated linearly."""
+    h = SINC_HALF_TAPS
+    table = _kernel_table()
+    xp = np.concatenate([np.zeros(h + 1), np.asarray(x, dtype=np.float64), np.zeros(h + 1)])
+    k = np.arange(-h + 1, h + 1)
+    out = np.empty(len(pos))
+    for a in range(0, len(pos), chunk):
+        p = pos[a:a + chunk]
+        base = np.floor(p).astype(np.int64)
+        ph = (p - base) * _SINC_PHASES
+        i0 = np.minimum(ph.astype(np.int64), _SINC_PHASES - 1)
+        f = (ph - i0)[:, None]
+        w = table[i0] * (1.0 - f) + table[i0 + 1] * f
+        idx = np.clip(base[:, None] + k[None, :] + h + 1, 0, len(xp) - 1)
+        out[a:a + chunk] = np.einsum('ij,ij->i', xp[idx], w)
+    return out
+
+
+def absorb_varying(y: np.ndarray, sample_rate: int, distance_m: np.ndarray, atm: AtmosphereConfig) -> np.ndarray:
+    """Absorption for a path whose length changes: 40 ms Hann blocks at 50 %
+    overlap (they sum to one), each filtered at its centre's excess distance
+    beyond the reference, then overlap-added."""
+    n = len(y)
+    hop = max(1, int(ABSORB_BLOCK_S * sample_rate))
+    win = 0.5 - 0.5 * np.cos(2.0 * np.pi * np.arange(2 * hop) / (2 * hop))      # periodic Hann
+    excess = np.maximum(distance_m, REFERENCE_DISTANCE_M) - REFERENCE_DISTANCE_M
+    pad = np.concatenate([np.zeros(hop), y, np.zeros(2 * hop)])
+    dpad = np.concatenate([np.full(hop, excess[0]), excess, np.full(2 * hop, excess[-1])])
+    out = np.zeros_like(pad)
+    for a in range(0, n + hop, hop):
+        blk = pad[a:a + 2 * hop] * win
+        if not blk.any():
+            continue
+        d = float(dpad[a + hop])
+        out[a:a + 2 * hop] += absorb(torch.from_numpy(blk[None]), sample_rate, d, atm)[0].numpy()
+    return out[hop:hop + n]
+
+
 class Geometry:
     def __init__(self, cfg: LocalisationConfig, sample_rate: int):
         self.cfg = cfg
@@ -101,6 +195,45 @@ class Geometry:
         delays = [int(round((di - d[ref]) / self.cfg.speed_of_sound * self.sample_rate)) for di in d]
         loss = [20.0 * math.log10(max(di, REFERENCE_DISTANCE_M) / REFERENCE_DISTANCE_M) for di in d]
         return Propagation(position, d, ref, delays, loss)
+
+    @property
+    def moving(self) -> bool:
+        return self.cfg.source.motion is not None
+
+    def sample_velocity(self) -> np.ndarray:
+        """A source velocity from the motion config (only called when moving,
+        so still-source scenes draw the same random numbers as before)."""
+        m = self.cfg.source.motion
+        if m.velocity is not None:
+            v = np.asarray(m.velocity, dtype=np.float64)
+        else:
+            speed = random.uniform(*m.speed_m_s)
+            heading = math.radians(m.heading_deg) if m.heading_deg is not None else random.uniform(0.0, 2.0 * math.pi)
+            v = np.array([speed * math.cos(heading), speed * math.sin(heading), random.uniform(*m.climb_m_s)])
+        if np.linalg.norm(v) >= 0.5 * self.cfg.speed_of_sound:
+            raise ValueError(f"source speed {np.linalg.norm(v):.0f} m/s is too close to the speed of sound")
+        return v
+
+    def emission_start(self, traj: Trajectory, mic_index: int, arrival_s: float) -> float:
+        """When the sound heard at `mic_index` at `arrival_s` left the source."""
+        return float(emission_times(np.array([arrival_s]), traj, self.mics[mic_index], self.cfg.speed_of_sound)[0])
+
+    def render_moving(self, x: np.ndarray, traj: Trajectory, mic_index: int, t_emit: float):
+        """What `mic_index` hears of call `x` (one channel, at the scene rate)
+        emitted from `traj` starting at scene time `t_emit`: Doppler-shifted,
+        delayed by the changing path, at unit level (no spreading). Returns
+        (samples, index of the first one on the scene timeline, distance in
+        metres at each sample's emission)."""
+        sr, c, mic = self.sample_rate, self.cfg.speed_of_sound, self.mics[mic_index]
+        te_last = t_emit + (len(x) - 1) / sr
+        arr = [te + float(np.linalg.norm(traj.position(te) - mic)) / c for te in (t_emit, te_last)]
+        n0 = int(math.floor(arr[0] * sr)) - SINC_HALF_TAPS
+        n1 = int(math.ceil(arr[1] * sr)) + SINC_HALF_TAPS
+        t = np.arange(n0, n1 + 1) / sr
+        te = emission_times(t, traj, mic, c)
+        y = sinc_interpolate(x, (te - t_emit) * sr)
+        dist = np.linalg.norm(traj.position(te) - mic, axis=-1)
+        return y, n0, dist
 
     def absorb(self, tensor: torch.Tensor, distance_m: float) -> torch.Tensor:
         """Atmospheric absorption over the path beyond the 1 m reference;
