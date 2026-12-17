@@ -204,12 +204,21 @@ def _parse_localisation(raw: Optional[dict]) -> Optional[LocalisationConfig]:
     snr = tuple(float(v) for v in raw['source_snr_db_range'])
     if len(snr) != 2 or snr[0] > snr[1]:
         raise ValueError("localisation.source_snr_db_range must be [min, max]")
+    c_raw = raw.get('speed_of_sound', 343.0)
+    c_from_atmosphere = isinstance(c_raw, str) and c_raw.strip().lower() == 'atmosphere'
     loc = LocalisationConfig(mics=mics, source=source, source_snr_db_range=snr,
-                             speed_of_sound=float(raw.get('speed_of_sound', 343.0)),
+                             speed_of_sound=343.0 if c_from_atmosphere else float(c_raw),
                              background_spread=int(raw.get('background_spread', 5)))
     if loc.speed_of_sound <= 0 or loc.background_spread < 1:
         raise ValueError("localisation.speed_of_sound and background_spread must be positive")
     loc.atmosphere = _parse_atmosphere(raw.get('atmosphere'))
+    if c_from_atmosphere:
+        # speed_of_sound: atmosphere = derive it from the air (Cramer 1993) instead of a fixed value
+        if loc.atmosphere is None:
+            raise ValueError("localisation.speed_of_sound: atmosphere needs an atmosphere block")
+        from bioacoustic_synthesis.localisation import speed_of_sound
+        atm = loc.atmosphere
+        loc.speed_of_sound = speed_of_sound(atm.temperature_c, atm.relative_humidity, atm.pressure_kpa)
     return loc
 
 

@@ -8,6 +8,11 @@ import torch
 from bioacoustic_synthesis.dataset import generate_dataset
 
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] == 'render-scene':
+        # One fully specified scene (scene.py), rather than a dataset from a config
+        from bioacoustic_synthesis.scene import main as render_scene_main
+        render_scene_main(sys.argv[2:])
+        return
     parser = argparse.ArgumentParser(description="Bioacoustic dataset synthesis pipeline")
     parser.add_argument('-c', '--config', default='config.yaml',
                         help="Path to the synthesis config YAML")

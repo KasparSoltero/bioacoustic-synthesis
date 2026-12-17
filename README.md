@@ -182,6 +182,11 @@ hears it:
       relative_humidity: 85    # percent
       pressure_kpa: 101.325
   ```
+
+  The speed of sound stays at `speed_of_sound` (343 m/s by default) unless you
+  set `speed_of_sound: atmosphere`, which derives it from the same temperature,
+  humidity and pressure (Cramer 1993: 331.5 m/s in dry air at 0 °C, 343.4 m/s at
+  20 °C, about 0.6 m/s more per degree and up to 1 m/s more in humid air).
 * **Moving sources (optional).** Add `motion` under `source` and the source flies
   in a straight line at constant velocity, through all its repetitions. Its
   `position` (or random draw) is where it is when its first call starts. Each
@@ -227,6 +232,54 @@ holds the ground truth: for every event and microphone the source position,
 distance, delay in samples, SNR, start sample, and whether the call is `present`,
 `weak` (audible but unlabelled) or `absent` (outside that window, or outside that
 background's band).
+
+### Rendering one scene directly
+
+`generate_dataset` draws many random scenes. To hear one scene you have fully
+specified (for an interactive tool, a test, or a figure), describe it in YAML
+or JSON and render it with no catalog, backgrounds or SNR placement:
+
+```yaml
+duration_s: 10
+sample_rate: 48000              # default for every microphone
+atmosphere: {temperature_c: 12, relative_humidity: 85}   # optional
+# speed_of_sound: 343           # optional; default from the atmosphere, else 343
+seed: 0                         # self-noise
+mics:
+  - {name: A, position: [0, 0, 1]}
+  - {name: B, position: [30, 0, 1], sample_rate: 16000, gain_db: -6, noise_db: -70}
+sources:
+  - name: sweep
+    position: [10, 15, 3]       # at t = 0
+    velocity: [2, 0, 0]         # m/s, optional
+    level_db: 0                 # peak 1 m from the source, dB re full scale
+    start_s: 0.5
+    repeat_s: 2.5               # optional; count: limits the repetitions
+    signal: {type: sweep, f0_hz: 6000, f1_hz: 1500, duration_s: 2}
+```
+
+```bash
+bioacoustic-synthesis render-scene scene.yaml -o out/
+```
+
+This writes `mic_<i>.wav` (32-bit float, at each microphone's own rate) and
+`truth.json`: the speed of sound used, and for every emission the source
+position when it started, its start and end times, and per microphone when its
+first and last samples arrive and the path length. From Python:
+`render_scene(Scene.from_dict(raw))` in `bioacoustic_synthesis.scene` returns the
+arrays and the same ground truth.
+
+Rendering is the moving-source path above for every source (exact fractional
+delays, Doppler, spreading and absorption at the distance at emission). Signals
+(`bioacoustic_synthesis.signals`) are generated at each microphone's rate with
+peak 1:
+
+* `{type: sweep, f0_hz, f1_hz, duration_s, shape: linear | log}`
+* `{type: tone, freq_hz, duration_s}`
+* `{type: click, duration_ms}`: a short broadband click
+* `{type: noise, duration_s, low_hz, high_hz}`: white or band-limited noise
+* `{type: file, path, normalise: true}`: an isolated call, mixed to mono and
+  resampled (relative paths are relative to the scene file)
 
 ### Localisation demo
 

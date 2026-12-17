@@ -21,6 +21,9 @@ t = t_e + |r(t_e) - mic| / c, the call is read at t_e by windowed-sinc
 interpolation, and spreading uses the distance at t_e. Doppler shift, a delay
 that changes during the call and fractional delays all follow from this.
 Absorption is applied in short overlapping blocks at each block's distance.
+
+The speed of sound can be derived from the same atmosphere (speed_of_sound,
+Cramer 1993): localisation.speed_of_sound: atmosphere.
 """
 
 import math
@@ -59,6 +62,33 @@ def air_absorption_db_per_m(freq_hz, temperature_c: float = 20.0, relative_humid
     return 8.686 * f2 * (1.84e-11 * (pr / pa) * (T / T0) ** 0.5
                          + (T / T0) ** -2.5 * (0.01275 * math.exp(-2239.1 / T) / (fr_o + f2 / fr_o)
                                                + 0.1068 * math.exp(-3352.0 / T) / (fr_n + f2 / fr_n)))
+
+
+def _water_vapour_fraction(temperature_c: float, relative_humidity: float, pressure_kpa: float) -> float:
+    """Molar fraction of water vapour (0..1), from the ISO 9613-1 saturation
+    pressure (as air_absorption_db_per_m uses)."""
+    T = temperature_c + 273.15
+    psat_rel = 10.0 ** (-6.8346 * (273.16 / T) ** 1.261 + 4.6151)
+    return relative_humidity / 100.0 * psat_rel * 101.325 / pressure_kpa
+
+
+def speed_of_sound(temperature_c: float = 20.0, relative_humidity: float = 70.0,
+                   pressure_kpa: float = 101.325, co2_fraction: float = 0.0004) -> float:
+    """Zero-frequency speed of sound in air, m/s: Cramer (1993), J. Acoust.
+    Soc. Am. 93(5), 2510-2516, valid 0-30 C, 75-102 kPa, up to 6 % water
+    vapour. Dry air at 20 C and 101.325 kPa gives 343.4 m/s; 70 % humidity adds
+    about 0.8 m/s, each degree about 0.6 m/s."""
+    t = float(temperature_c)
+    p = float(pressure_kpa) * 1000.0
+    xw = _water_vapour_fraction(temperature_c, relative_humidity, pressure_kpa)
+    xc = float(co2_fraction)
+    a = (331.5024, 0.603055, -0.000528, 51.471935, 0.1495874, -0.000782, -1.82e-7, 3.73e-8, -2.93e-10,
+         -85.20931, -0.228525, 5.91e-5, -2.835149, -2.15e-13, 29.179762, 0.000486)
+    return (a[0] + a[1] * t + a[2] * t * t
+            + (a[3] + a[4] * t + a[5] * t * t) * xw
+            + (a[6] + a[7] * t + a[8] * t * t) * p
+            + (a[9] + a[10] * t + a[11] * t * t) * xc
+            + a[12] * xw * xw + a[13] * p * p + a[14] * xc * xc + a[15] * xw * p * xc)
 
 
 def absorb(tensor: torch.Tensor, sample_rate: int, distance_m: float, atm: AtmosphereConfig) -> torch.Tensor:
@@ -170,6 +200,25 @@ def absorb_varying(y: np.ndarray, sample_rate: int, distance_m: np.ndarray, atm:
     return out[hop:hop + n]
 
 
+def render_path(x: np.ndarray, traj: Trajectory, mic: np.ndarray, t_emit: float, sample_rate: int, c: float):
+    """What a microphone at `mic` hears of call `x` (one channel at
+    `sample_rate`) emitted from `traj` starting at scene time `t_emit`:
+    Doppler-shifted, delayed by the changing path, at unit level (no
+    spreading). Returns (samples, index of the first one on the scene
+    timeline, distance in metres at each sample's emission)."""
+    sr = sample_rate
+    mic = np.asarray(mic, dtype=np.float64)
+    te_last = t_emit + (len(x) - 1) / sr
+    arr = [te + float(np.linalg.norm(traj.position(te) - mic)) / c for te in (t_emit, te_last)]
+    n0 = int(math.floor(arr[0] * sr)) - SINC_HALF_TAPS
+    n1 = int(math.ceil(arr[1] * sr)) + SINC_HALF_TAPS
+    t = np.arange(n0, n1 + 1) / sr
+    te = emission_times(t, traj, mic, c)
+    y = sinc_interpolate(x, (te - t_emit) * sr)
+    dist = np.linalg.norm(traj.position(te) - mic, axis=-1)
+    return y, n0, dist
+
+
 class Geometry:
     def __init__(self, cfg: LocalisationConfig, sample_rate: int):
         self.cfg = cfg
@@ -224,16 +273,7 @@ class Geometry:
         delayed by the changing path, at unit level (no spreading). Returns
         (samples, index of the first one on the scene timeline, distance in
         metres at each sample's emission)."""
-        sr, c, mic = self.sample_rate, self.cfg.speed_of_sound, self.mics[mic_index]
-        te_last = t_emit + (len(x) - 1) / sr
-        arr = [te + float(np.linalg.norm(traj.position(te) - mic)) / c for te in (t_emit, te_last)]
-        n0 = int(math.floor(arr[0] * sr)) - SINC_HALF_TAPS
-        n1 = int(math.ceil(arr[1] * sr)) + SINC_HALF_TAPS
-        t = np.arange(n0, n1 + 1) / sr
-        te = emission_times(t, traj, mic, c)
-        y = sinc_interpolate(x, (te - t_emit) * sr)
-        dist = np.linalg.norm(traj.position(te) - mic, axis=-1)
-        return y, n0, dist
+        return render_path(x, traj, self.mics[mic_index], t_emit, self.sample_rate, self.cfg.speed_of_sound)
 
     def absorb(self, tensor: torch.Tensor, distance_m: float) -> torch.Tensor:
         """Atmospheric absorption over the path beyond the 1 m reference;

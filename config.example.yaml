@@ -79,7 +79,7 @@ proportions:
 #     - [0, 0, 0]
 #     - [30, 0, 0]
 #     - [0, 40, 0]
-#   speed_of_sound: 343        # m/s
+#   speed_of_sound: 343        # m/s, or `atmosphere` to derive it from the atmosphere block
 #   source:
 #     mode: random             # random: a disc around the mic centroid; fixed: one position
 #     max_radius_m: 50         # random mode
